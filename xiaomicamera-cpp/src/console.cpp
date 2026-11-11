@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "agentio.h"
 #include "dashboard.h"
 #include "ha_discover.h"
 #include "ha_rest.h"
@@ -241,6 +242,76 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
         int seq = ctx.job_seq.fetch_add(1) + 1;
         return kind + "-" + std::to_string(seq);
     };
+
+    // ---- Agent 接口（契约见 AGENT_IO.md）----
+    // GET /api/bundle?from=YYYY-MM-DD&to=YYYY-MM-DD → agent bundle JSON（同时写 out/agent/latest.json）
+    s.route("/api/bundle", [&ctx](const HttpRequest& req) -> HttpResponse {
+        BundleOptions bo;
+        if (req.query.count("from")) bo.from_day = req.query.at("from");
+        if (req.query.count("to")) bo.to_day = req.query.at("to");
+        std::string p = export_agent_bundle(ctx.a, *ctx.store, bo);
+        std::string text;
+        if (!read_text(p, text)) return WebServer::json("{\"error\":\"bundle write failed\"}", 500);
+        HttpResponse r; r.code = 200;
+        r.content_type = "application/json; charset=utf-8";
+        r.body = text;
+        return r;
+    });
+
+    // GET /api/task-result?id=task-N → 该任务的结果 JSON
+    // 必须注册在 /api/task 之前：路由按「最先匹配的前缀」分发，
+    // 否则 /api/task 会把 /api/task-result 吞掉（前缀撞车）。
+    s.route("/api/task-result", [&ctx](const HttpRequest& req) -> HttpResponse {
+        if (!req.query.count("id")) return WebServer::json("{\"error\":\"missing id\"}", 400);
+        std::string id = req.query.at("id");
+        std::string p = join_path(join_path(ctx.a.out_dir, "agent"),
+                                  "result_" + id + ".json");
+        std::string text;
+        if (!read_text(p, text)) return WebServer::json("{\"error\":\"not ready\"}", 404);
+        HttpResponse r; r.code = 200;
+        r.content_type = "application/json; charset=utf-8";
+        r.body = text;
+        return r;
+    });
+
+    // POST /api/task（body = xc-task/1.0 JSON）
+    //   快任务（export/scene_report/week_report）同步执行并直接返回结果；
+    //   分析任务在后台线程跑，返回 {"job_id","result_path"}，用 GET /api/task-result?id= 轮询。
+    s.route("/api/task", [&ctx, next_id](const HttpRequest& req) -> HttpResponse {
+        Json task = parse_json(req.body);
+        std::string err;
+        if (validate_task(task, err) != 0)
+            return WebServer::json("{\"error\":" + json_quote(err) + "}", 400);
+        std::string op = task.get("op") ? task.get("op")->as_string() : "";
+        if (op == "analyze_folder" || op == "analyze_source") {
+            std::string id = next_id("task");
+            std::string result_path = join_path(join_path(ctx.a.out_dir, "agent"),
+                                                "result_" + id + ".json");
+            {
+                std::lock_guard<std::mutex> lk(ctx.mtx);
+                Job j; j.id = id; j.kind = "task"; j.input = op; j.status = "queued";
+                j.started = now_epoch(); ctx.jobs[id] = j;
+            }
+            std::thread([&ctx, id, task, result_path]() {
+                Job* j = find_job(ctx, id);
+                if (j) j->status = "running";
+                std::string result = run_task(ctx.a, task, result_path);
+                (void)result;
+                Job* fin = find_job(ctx, id);
+                if (fin) { std::lock_guard<std::mutex> lk(ctx.mtx); fin->status = "done";
+                           fin->message = result_path; fin->finished = now_epoch(); }
+            }).detach();
+            return WebServer::json("{\"job_id\":\"" + id + "\",\"result_path\":\"" +
+                                   result_path + "\"}");
+        }
+        std::string result_path = join_path(join_path(ctx.a.out_dir, "agent"),
+                                            "result_latest.json");
+        std::string result = run_task(ctx.a, task, result_path);
+        HttpResponse r; r.code = 200;
+        r.content_type = "application/json; charset=utf-8";
+        r.body = result;
+        return r;
+    });
 
     s.route("/api/analyze/source", [&ctx, next_id](const HttpRequest& req) -> HttpResponse {
         Json body = parse_json(req.body);

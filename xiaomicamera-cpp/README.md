@@ -1,5 +1,9 @@
 # xiaomicamera-cpp — 电脑版的 C++ 实现（零第三方库、无 Python 运行时）
 
+> **给 AI agent**：机器可读的结果与统一任务输入契约见 **[AGENT_IO.md](AGENT_IO.md)**
+> （`out/agent/latest.json` 自包含 bundle / `--task task.json` / `GET /api/bundle` /
+> `POST /api/task`，schema 带版本号）。人类继续看本文件与 HTML 报表。
+
 > 回答「电脑版能不能不用 Python、改用 C++ 做这件事」：**能，而且现在 C++ 已是电脑端主实现**。
 > 原 Python 版 `xiaomicamera-pc/` 已归档到 `_archive/xiaomicamera-pc-20261111/`（压缩备份见
 > `_archive/xiaomicamera-pc-backup-20261111.tar.gz`），不再参与日常构建；需要时从归档取回即可，
@@ -208,10 +212,10 @@ C++ 版刻意只覆盖「运动级别」分析——这也是原项目 `requirem
 
 ## 验证记录（2026-11-11）
 
-- `cmake --build` 一次通过；`--selftest` **55/55 通过**（时间解析、JSON、3×3 区域、
+- `cmake --build` 一次通过；`--selftest` **68/68 通过**（时间解析、JSON、3×3 区域、
   事件状态机、亮度抑制、全局运动抑制、落盘/撤旧/日报/去重、HA payload 字段、
   URL 解析、命令守卫、clamp_jobs、ROI 掩码两路、场景聚类五组、档位归一化与
-  显式覆盖优先级）。
+  显式覆盖优先级、agent 任务校验五路、agent bundle 结构自包含）。
 - 真实录像端到端：`--source` 出事件 → `--report-week 7` 独立生成 `week_7.html` →
   `--extract-clips` 独立把事件切成 `clips/<日期>_<时间>.mp4`（ffmpeg 流拷贝成功）。
 - `--ha-url` + `--ha-push` 走 WinHTTP 直推，与 `xiaomi_camera` 的 `motion_event` webhook
@@ -242,6 +246,14 @@ C++ 版刻意只覆盖「运动级别」分析——这也是原项目 `requirem
 - 2026-11-12 档位三档端到端：fast 622×（关键帧快扫）· balanced 119× ·
   fine 114× 但同事件 samples 58→117（采样密度翻倍）；控制台翻新（档位选择器 +
   摆放阶段时间线 Tab）浏览器截图验收通过。
+- 2026-11-12 Agent I/O（AGENT_IO.md）：`--task` 全链路（analyze_folder 12 文件 →
+  result JSON `files_processed:12` + bundle `total_events:12` + 场景）；
+  HTTP `POST /api/task` 异步任务 + `GET /api/task-result?id=` 轮询 + 校验失败
+  中文报错；`GET /api/bundle` 直读。期间修掉两个底层雷：
+  ① `json_stringify` 对程序构造的 Num 一律输出 0（解析器存原始字面量在 str、
+  构造值只填 num，stringify 却只看 str——控制台 API 的构造数值字段一直被吞）；
+  ② `file_size` 短暂锁（杀软扫盘/NAS 瞬断）导致候选间歇全灭，加 3×120ms 重试；
+  ③ `/api/task` 前缀撞车吞掉 `/api/task-result`，注册顺序已修。
 
 ## 实现中踩到并修掉的坑
 

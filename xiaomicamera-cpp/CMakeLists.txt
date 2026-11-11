@@ -12,6 +12,7 @@ add_executable(xiaomicamera-cpp
     src/analyzer.cpp
     src/store.cpp
     src/scene.cpp
+    src/agentio.cpp
     src/ha_upload.cpp
     src/ha_rest.cpp
     src/ha_discover.cpp

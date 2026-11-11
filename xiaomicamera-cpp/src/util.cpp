@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <thread>
 #include <fstream>
 #include <iomanip>
 #include <regex>
@@ -72,7 +73,15 @@ bool is_dir(const std::string& p) {
 int64_t file_size(const std::string& p) {
     std::error_code ec;
     auto n = fs::file_size(fs::u8path(p), ec);
-    return ec ? -1 : static_cast<int64_t>(n);
+    if (!ec) return static_cast<int64_t>(n);
+    // 短暂锁住（杀软扫盘 / NAS SMB 瞬断）会让 file_size 报错；重试最多 3 次，
+    // 否则批量扫描时整批文件会被静默跳过（曾表现为 candidates 间歇为 0）。
+    for (int i = 0; i < 3; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        n = fs::file_size(fs::u8path(p), ec);
+        if (!ec) return static_cast<int64_t>(n);
+    }
+    return -1;
 }
 int64_t file_signature(const std::string& p) {
     // 必须用「Unix epoch 毫秒」：约 1.7e12，写进 JSON 的 double 后可精确往返。
@@ -387,7 +396,20 @@ std::string json_stringify(const Json& j, int indent) {
     switch (j.kind) {
         case Json::Kind::Null: return "null";
         case Json::Kind::Bool: return j.b ? "true" : "false";
-        case Json::Kind::Num: return j.str.empty() ? "0" : j.str;
+        case Json::Kind::Num:
+            // 解析出来的数字保留原始字面量（str）；程序构造的数字只有 num，
+            // 必须从 num 格式化——否则一律输出 0（曾让控制台 API / 任务结果的
+            // 所有构造数值字段静默变 0）。
+            if (!j.str.empty()) return j.str;
+            {
+                double v = j.num;
+                char b[40];
+                if (std::fabs(v - std::round(v)) < 1e-9 && std::fabs(v) < 1e15)
+                    std::snprintf(b, sizeof(b), "%.0f", v);
+                else
+                    std::snprintf(b, sizeof(b), "%.12g", v);
+                return b;
+            }
         case Json::Kind::Str: return esc_str(j.str);
         case Json::Kind::Arr: {
             std::string s = "[";

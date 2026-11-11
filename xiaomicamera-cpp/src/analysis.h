@@ -39,6 +39,10 @@ struct AppOptions {
     int jobs = 0;               // 存量目录并行 worker 数（0=自动：核数一半，上限 8）
     bool fast_scan = false;     // 关键帧快扫（-skip_frame nokey）：粗扫提速，事件边界 ±一个 GOP
     bool report_scenes = false; // 独立重建场景时间线并写 reports/scenes.html
+    bool export_bundle = false; // 结束时导出 agent bundle（out/agent/latest.json）
+    std::string task_path;      // --task <file>：xc-task/1.0 任务规格（见 AGENT_IO.md）
+    std::string from_day;       // bundle 范围下限 YYYY-MM-DD（空 = 不限）
+    std::string to_day;         // bundle 范围上限 YYYY-MM-DD
 
     // CLI 显式覆盖标记：档位不得覆盖用户手填的值
     bool fps_explicit = false;
@@ -81,5 +85,8 @@ int analyze_folder(const AppOptions& a, EventStore& store, const std::string& di
                    bool force, int width, std::vector<std::string>& touched,
                    std::function<void(const std::string&)> log = {},
                    SceneStore* scenes = nullptr);
+
+// 用 ffprobe 取媒体时长（秒）；失败返回 0。供任务模式做 mtime 倒推。
+double probe_media_duration(const AppOptions& a, const std::string& file);
 
 }  // namespace xc

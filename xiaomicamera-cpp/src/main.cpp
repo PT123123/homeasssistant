@@ -19,6 +19,7 @@
 #include <windows.h>
 #endif
 
+#include "agentio.h"
 #include "analysis.h"
 #include "analyzer.h"
 #include "console.h"
@@ -65,6 +66,9 @@ static void usage() {
         << "  --ffmpeg <path>     ffmpeg executable (default: ffmpeg)\n"
         << "  --report-week <n>   write a weekly report over the last n days\n"
         << "  --report-scenes     rebuild scene timeline -> reports/scenes.html\n"
+        << "  --export            write agent bundle -> out/agent/latest.json\n"
+        << "  --from/--to <date>  bundle range YYYY-MM-DD (optional)\n"
+        << "  --task <file.json>  run a xc-task/1.0 job (see AGENT_IO.md)\n"
         << "  --extract-clips     cut event clips (ffmpeg) for events with a source file\n"
         << "  --ha-url <url>      HA webhook URL (e.g. http://ha:8123/api/webhook/<ID>)\n"
         << "  --ha-device <name>  device id sent to HA (default: [camera] name)\n"
@@ -105,6 +109,11 @@ static double probe_duration(const std::string& ffprobe, const std::string& file
     XC_PCLOSE(p);
     double v = std::atof(buf);
     return (v > 0 && v < 1e7) ? v : 0;
+}
+
+// 公共版本（agentio.cpp 的任务模式用）：mtime - 时长倒推录像起点
+double xc::probe_media_duration(const AppOptions& a, const std::string& file) {
+    return probe_duration(a.ffprobe, file);
 }
 
 static AnalyzerOptions make_analyzer_options(const AppOptions& a, double fps) {
@@ -645,6 +654,70 @@ static int run_selftest() {
             "balanced preset touches nothing");
     }
 
+    // 17) Agent 任务规格校验（xc-task/1.0）
+    {
+        std::string err;
+        chk(validate_task(parse_json("{\"schema\":\"xc-task/1.0\",\"op\":\"export\"}"), err) == 0,
+            "task export valid");
+        chk(validate_task(parse_json("{\"schema\":\"xc-task/1.0\",\"op\":\"analyze_folder\","
+                                     "\"source\":{\"path\":\"D:/cam\"}}"), err) == 0,
+            "task analyze_folder valid");
+        chk(validate_task(parse_json("{\"schema\":\"bad\"}"), err) != 0,
+            "task rejects wrong schema");
+        chk(validate_task(parse_json("{\"schema\":\"xc-task/1.0\",\"op\":\"analyze_folder\"}"), err) != 0 &&
+                err.find("source.path") != std::string::npos,
+            "task analyze_folder requires source.path");
+        chk(validate_task(parse_json("{\"schema\":\"xc-task/1.0\",\"op\":\"fly_to_moon\"}"), err) != 0,
+            "task rejects unknown op");
+        chk(validate_task(parse_json("{\"schema\":\"xc-task/1.0\",\"op\":\"analyze_source\","
+                                     "\"source\":{\"url\":\"rtsp://x\"}}"), err) == 0,
+            "task analyze_source with url valid");
+    }
+
+    // 18) Agent bundle：结构自包含、事件归一化（独立 out 目录，避免残留事件污染 test 7）
+    {
+        StoreOptions so;
+        so.out_dir = "out/_selftest_agent";
+        EventStore store(so);
+        MotionEvent ev;
+        ev.start = make_epoch(TimeParts{2026, 11, 10, 18, 16, 38});
+        ev.end = ev.start + 3.0;
+        ev.samples = 6;
+        ev.motion_sum = 0.12;
+        ev.peak = 0.04;
+        ev.zones["中下"] = 6;
+        ev.source = "";
+        store.append(ev);
+        AppOptions ba;
+        ba.out_dir = "out/_selftest_agent";
+        BundleOptions bo;
+        std::string p = export_agent_bundle(ba, store, bo);
+        std::string text;
+        chk(read_text(p, text), "agent bundle written to latest.json");
+        Json b = parse_json(text);
+        const Json* schema = b.get("schema");
+        const Json* dict = b.get("data_dictionary");
+        const Json* summary = b.get("summary");
+        chk(schema && schema->as_string() == "xc-agent-bundle/1.0", "bundle schema versioned");
+        chk(dict && dict->get("event.zone") && dict->get("scene.label"),
+            "bundle carries data dictionary");
+        chk(summary && summary->get("total_events") &&
+                static_cast<int>(summary->get("total_events")->as_num(0)) >= 1 &&
+                summary->get("busiest_hour"),
+            "bundle summary aggregates events");
+        bool found_ev = false;
+        if (b.get("events"))
+            for (const Json& e : b.get("events")->arr) {
+                if (e.get("zone") && e.get("zone")->as_string() == "中下" &&
+                    e.get("scene") && e.get("start_hms") && !e.get("labels")) {
+                    found_ev = true;
+                }
+            }
+        chk(found_ev, "bundle events normalized (zone/scene present, legacy fields dropped)");
+        chk(b.get("hourly") && b.get("hourly")->arr.size() == 24, "bundle has 24-hour histogram");
+        chk(b.get("scenes") && b.get("truncated") != nullptr, "bundle has scenes + truncation flag");
+    }
+
     std::cout << "--- selftest: " << pass << "/" << (pass + fail) << " passed ---\n";
     return fail == 0 ? 0 : 1;
 }
@@ -689,6 +762,10 @@ int main(int argc, char** argv) {
         else if (k == "--ha-dry-run") a.ha_dry_run = true;
         else if (k == "--report-week") a.week_days = std::atoi(next().c_str());
         else if (k == "--report-scenes") a.report_scenes = true;
+        else if (k == "--export") a.export_bundle = true;
+        else if (k == "--from") a.from_day = next();
+        else if (k == "--to") a.to_day = next();
+        else if (k == "--task") a.task_path = next();
         else if (k == "--extract-clips") a.extract_clips = true;
         else if (k == "--console") a.console = true;
         else if (k == "--port") a.console_port = std::atoi(next().c_str());
@@ -698,6 +775,23 @@ int main(int argc, char** argv) {
     if (a.selftest) return run_selftest();
     if (!a.cfg.load(a.config_path))
         std::cerr << "[xc] config not found (" << a.config_path << "), using defaults\n";
+
+    // ---- 任务模式：xc-task/1.0（AGENT_IO.md）。执行后 stdout 末行是结果 JSON ----
+    if (!a.task_path.empty()) {
+        std::string text;
+        if (!read_text(a.task_path, text)) {
+            std::cerr << "[xc] cannot read task file: " << a.task_path << "\n";
+            return 2;
+        }
+        Json task = parse_json(text);
+        std::string result_path = join_path(join_path(a.out_dir, "agent"),
+                                            "result_latest.json");
+        std::string result = xc::run_task(a, task, result_path);
+        std::cout << "\n" << result << std::endl;  // 末行机器可读结果
+        Json rj = parse_json(result);
+        bool ok = rj.get("ok") && rj.get("ok")->b;
+        return ok ? 0 : 3;
+    }
 
     // HA 配置：命令行优先，否则读 [ha] 段，device 默认取 [camera] name
     a.ha.url = a.ha.url.empty() ? a.cfg.str("ha", "url", "") : a.ha.url;
@@ -820,7 +914,7 @@ int main(int argc, char** argv) {
     }
 
     if (a.source.empty() && !a.folder_once && !a.folder_watch && a.week_days <= 0 &&
-        !a.extract_clips && !a.report_scenes) {
+        !a.extract_clips && !a.report_scenes && !a.export_bundle) {
         usage();
         std::cout << "\nNothing to do. Pass --source, --folder-once, --report-week, --report-scenes, --extract-clips, or --selftest.\n";
         return 0;
@@ -859,6 +953,15 @@ int main(int argc, char** argv) {
         write_scene_report(a.out_dir, tl.groups, tl.segs);
         std::cout << "[xc] 场景时间线已生成：" << join_path(join_path(a.out_dir, "reports"), "scenes.html")
                   << "（" << tl.groups.size() << " 个场景 / " << tl.segs.size() << " 个分段）\n";
+    }
+    // agent bundle：--export 导出（out/agent/latest.json，AGENT_IO.md）
+    if (a.export_bundle) {
+        BundleOptions bo;
+        bo.from_day = a.from_day;
+        bo.to_day = a.to_day;
+        bo.preset = a.preset;
+        std::string p = xc::export_agent_bundle(a, store, bo);
+        std::cout << "[xc] agent bundle 已导出：" << p << "\n";
     }
     wait_ha_drain();  // 等异步 HA 上报发完再退出
     return 0;
