@@ -36,3 +36,8 @@ ha_config/**
 !ha_config/ui-lovelace.yaml
 !ha_config/themes/
 !ha_config/themes/**
+!ha_config/custom_components/
+!ha_config/custom_components/pocketfleet/
+!ha_config/custom_components/pocketfleet/**
+
+ha_config/custom_components/pocketfleet/__pycache__/

@@ -1,0 +1,25 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "PocketFleet 节点状态",
+        "description": "一个 Home Assistant 实例只需要创建一次。创建后把 webhook 地址填进每台手机 PocketFleet APK 的「Home Assistant 状态上报」。",
+        "data": {
+          "offline_after_sec": "超过该秒数未收到心跳则标记离线"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "PocketFleet 已配置过（一个实例接收所有设备）。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "offline_after_sec": "超过该秒数未收到心跳则标记离线"
+        }
+      }
+    }
+  }
+}

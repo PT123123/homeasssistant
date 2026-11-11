@@ -15,3 +15,5 @@ logger:
 # 仪表盘 YAML 模式：ui-lovelace.yaml 由仓库维护，改完开发者工具重载即可
 lovelace:
   mode: yaml
+  logs:
+    custom_components.pocketfleet: info

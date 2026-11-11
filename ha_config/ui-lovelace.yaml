@@ -78,6 +78,23 @@ views:
           service: xiaomi_camera.generate_report
           target: {}
 
+  - title: PocketFleet
+    path: fleet
+    icon: mdi:cellphone-link
+    cards:
+      - type: entities
+        title: 工作节点
+        entities:
+          - binary_sensor.pixel_test_zai_xian
+          - sensor.pixel_test_dang_qian_ren_wu
+          - sensor.pixel_test_zui_jin_xin_tiao
+
+      - type: markdown
+        content: >-
+          **说明**：每台装了 PocketFleet APK 的手机在「Home Assistant 状态上报」里
+          填 webhook 地址后，会自动出现在这里（在线状态 / 当前任务 / 最近心跳）。
+          APK 状态变化即推、无变化约 5 分钟心跳一次；60 秒无心跳自动判离线。
+
   - title: 设置向导
     path: setup
     icon: mdi:cog
