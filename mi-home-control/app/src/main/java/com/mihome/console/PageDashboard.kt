@@ -1,6 +1,7 @@
 package com.mihome.console
 
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
@@ -32,6 +33,8 @@ class PageDashboard(private val main: MainActivity, private val theme: Theme) {
     private val onboarding: LinearLayout
     private val sceneSection: LinearLayout
     private val sceneRowInner: LinearLayout
+    private val quickSection: LinearLayout
+    private val quickRowInner: LinearLayout
     private val roomSection: LinearLayout
     private val roomRowInner: LinearLayout
     private val favSection: LinearLayout
@@ -154,6 +157,30 @@ class PageDashboard(private val main: MainActivity, private val theme: Theme) {
         sceneSection.addView(sceneScroll)
         inner.addView(sceneSection, theme.margin(0, 0, 0, 10))
 
+        // 快捷指令（组合动作，本机定义，可发到桌面）
+        quickSection = LinearLayout(main).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val quickHead = LinearLayout(main).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        quickHead.addView(theme.label("快捷指令", 15, theme.text, true))
+        quickHead.addView(
+            theme.label("＋", 15, theme.accent, true).apply {
+                setPadding(theme.dp(12), theme.dp(4), theme.dp(12), theme.dp(4))
+                setOnClickListener { main.openQuickEditor(null) }
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        quickHead.addView(
+            theme.label("管理", 13, theme.accent, true).apply {
+                setPadding(theme.dp(8), theme.dp(4), theme.dp(0), theme.dp(4))
+                setOnClickListener { main.openQuickEditor(null) }
+            }
+        )
+        quickSection.addView(quickHead, theme.margin(0, 0, 0, 8))
+        val quickScroll = HorizontalScrollView(main).apply { isHorizontalScrollBarEnabled = false }
+        quickRowInner = LinearLayout(main).apply { orientation = LinearLayout.HORIZONTAL }
+        quickScroll.addView(quickRowInner)
+        quickSection.addView(quickScroll)
+        inner.addView(quickSection, theme.margin(0, 0, 0, 10))
+
         // 房间卡片
         roomSection = LinearLayout(main).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         roomSection.addView(theme.label("房间", 15, theme.text, true), theme.margin(0, 0, 0, 8))
@@ -223,6 +250,18 @@ class PageDashboard(private val main: MainActivity, private val theme: Theme) {
                 banner.visibility = View.VISIBLE
             }
             else -> banner.visibility = View.GONE
+        }
+
+        // 快捷指令：本机定义、不依赖连接，任何时候都显示（有指令才显示）
+        val cmds = main.quickCommands
+        if (cmds.isNotEmpty()) {
+            quickRowInner.removeAllViews()
+            cmds.take(10).forEach { cmd ->
+                quickRowInner.addView(quickChip(cmd), cardParams())
+            }
+            quickSection.visibility = View.VISIBLE
+        } else {
+            quickSection.visibility = View.GONE
         }
 
         onboarding.visibility =
@@ -451,6 +490,33 @@ class PageDashboard(private val main: MainActivity, private val theme: Theme) {
         addView(
             theme.label(e.name, 12, theme.text),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(theme.dp(6), 0, 0, 0) }
+        )
+    }
+
+    /** 快捷指令卡：点击整条执行，长按进编辑器 */
+    private fun quickChip(cmd: QuickCommand): LinearLayout = LinearLayout(main).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(theme.dp(14), theme.dp(12), theme.dp(14), theme.dp(12))
+        background = theme.rounded(theme.tileOn, 16f)
+        setOnClickListener { main.runQuickCommand(cmd) }
+        setOnLongClickListener {
+            main.openQuickEditor(cmd)
+            true
+        }
+        addView(
+            theme.icon(R.drawable.ic_bolt, theme.iconTint(true), 18),
+            LinearLayout.LayoutParams(theme.dp(18), theme.dp(18))
+        )
+        addView(
+            theme.label(cmd.name, 13, theme.text, true).apply { setSingleLine(true) },
+            theme.margin(0, 6, 0, 0)
+        )
+        addView(
+            theme.label(cmd.summary(), 10, theme.muted).apply {
+                setSingleLine(false)
+                maxLines = 2
+            },
+            theme.margin(0, 2, 0, 0)
         )
     }
 

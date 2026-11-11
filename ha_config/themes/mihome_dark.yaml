@@ -1,0 +1,13 @@
+# 米家深色主题：仪表盘右上角 → 用户 → 主题 里选 MiHome Dark
+mihome_dark:
+  primary-color: "#22c55e"
+  accent-color: "#38bdf8"
+  primary-background-color: "#0b100d"
+  secondary-background-color: "#111915"
+  card-background-color: "#161f1b"
+  primary-text-color: "#e8f2ec"
+  secondary-text-color: "#8ba79a"
+  divider-color: "#233629"
+  state-icon-active-color: "#4ade80"
+  paper-item-icon-active-color: "#4ade80"
+  lovelace-background: "#0b100d"

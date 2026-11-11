@@ -1,0 +1,17 @@
+# Home Assistant 配置（xiaomicamera 项目，可直接拷贝到其它机器）
+default_config:
+frontend:
+  themes: !include_dir_merge_named themes
+
+logger:
+  default: warning
+  logs:
+    custom_components.xiaomi_camera: info
+
+# 摄像头分析集成走 UI 配置（config_flow）；
+# 米家官方集成 xiaomi_home 与社区 xiaomi_miot 已装好，启动后在
+# 设置 → 设备与服务 → 添加集成 里登录小米账号即可。
+
+# 仪表盘 YAML 模式：ui-lovelace.yaml 由仓库维护，改完开发者工具重载即可
+lovelace:
+  mode: yaml

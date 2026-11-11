@@ -6,7 +6,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -59,6 +62,11 @@ class MainActivity : Activity() {
         private set
     lateinit var camera: PageCamera
         private set
+    lateinit var quickSheet: QuickCommandSheet
+        private set
+
+    var quickCommands: List<QuickCommand> = emptyList()
+        private set
 
     var entities: List<Entity> = emptyList()
         private set
@@ -109,6 +117,7 @@ class MainActivity : Activity() {
     private var loading = false
     private var justConnected = false
     private var pendingCommand: String? = null
+    private var pendingQuick: String? = null
     private var saveTokenOnSuccess: Boolean? = null
     private var areasLoaded = false
     private var favorites: MutableSet<String> = mutableSetOf()
@@ -154,6 +163,8 @@ class MainActivity : Activity() {
         miSheet = SheetMiDevice(this, theme)
         miSpeakerSheet = SheetMiSpeaker(this, theme)
         camera = PageCamera(this, theme)
+        quickSheet = QuickCommandSheet(this, theme)
+        quickCommands = store.loadQuickCommands()
 
         content.addView(dashboard.root, matchParent())
         content.addView(devices.root, matchParent())
@@ -166,13 +177,15 @@ class MainActivity : Activity() {
         content.addView(sheet.root, matchParent())
         content.addView(miSheet.root, matchParent())
         content.addView(miSpeakerSheet.root, matchParent())
+        content.addView(quickSheet.root, matchParent())
         setContentView(content)
         applyBarAppearance()
 
         switchTab(0)
         handler.postDelayed(refreshLoop, 7000)
         restoreMi()
-        if (intent?.getStringExtra("cmd") == null) restoreLocalState()
+        syncQuickShortcuts()
+        if (intent?.getStringExtra("cmd") == null && intent?.getStringExtra("quick") == null) restoreLocalState()
         handleIntent(intent)
     }
 
@@ -378,6 +391,10 @@ class MainActivity : Activity() {
                         pendingCommand = null
                         if (pending == "语音") voice.startListening() else voice.runText(pending)
                     }
+                    pendingQuick?.let { qid ->
+                        pendingQuick = null
+                        pendingQuickCommand(qid)?.let { runQuickCommand(it) }
+                    }
                     loading = false
                     pushUpdate()
                 }
@@ -481,6 +498,108 @@ class MainActivity : Activity() {
         }
         callService(e.domain, service, JSONObject().put("entity_id", e.id), "已发送「${e.name}」指令")
     }
+
+    // ---------- 快捷指令 ----------
+
+    fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    /** 保存（新增或覆盖）快捷指令，并同步桌面快捷方式 */
+    fun saveQuickCommand(cmd: QuickCommand) {
+        val list = quickCommands.toMutableList()
+        val at = list.indexOfFirst { it.id == cmd.id }
+        if (at >= 0) list[at] = cmd else list.add(cmd)
+        quickCommands = list
+        store.saveQuickCommands(list)
+        syncQuickShortcuts()
+        pushUpdate()
+        toast("已保存「${cmd.name}」")
+    }
+
+    fun deleteQuickCommand(id: String) {
+        quickCommands = quickCommands.filterNot { it.id == id }
+        store.saveQuickCommands(quickCommands)
+        removeQuickShortcut(id)
+        pushUpdate()
+    }
+
+    /** 顺序执行整条指令：单个 worker 任务里串行调用，结束统一提示 + 刷新 */
+    fun runQuickCommand(cmd: QuickCommand) {
+        if (token.isBlank()) {
+            Toast.makeText(this, "请先到「我的」页连接 Home Assistant", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (cmd.actions.isEmpty()) {
+            toast("「${cmd.name}」没有动作")
+            return
+        }
+        worker.execute {
+            var okCount = 0
+            val failed = StringBuilder()
+            for (a in cmd.actions) {
+                try {
+                    val body = JSONObject().put("entity_id", a.entityId)
+                    a.data?.let { data -> data.keys().forEach { k -> body.put(k, data.get(k)) } }
+                    HaClient(baseUrl, token).callService(a.domain, a.service, body)
+                    okCount++
+                } catch (e: Exception) {
+                    failed.append(QuickAction.shortName(a.entityId)).append(' ')
+                }
+            }
+            runOnUiThread {
+                val msg = if (failed.isEmpty()) "「${cmd.name}」已执行 $okCount 项"
+                          else "「${cmd.name}」成功 $okCount 项，失败：${failed.trim()}"
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                loadEntities(false)
+            }
+        }
+    }
+
+    fun openQuickEditor(cmd: QuickCommand?) {
+        quickSheet.open(cmd)
+    }
+
+    /** 把快捷指令同步成动态桌面快捷方式（长按应用图标可见） */
+    private fun syncQuickShortcuts() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+        val manager = getSystemService(ShortcutManager::class.java)
+        if (manager.isRateLimitingActive) return
+        val existing = manager.dynamicShortcuts.map { it.id }.toSet()
+        val wanted = quickCommands.take(4)
+        val list = wanted.map { cmd ->
+            ShortcutInfo.Builder(this, cmd.id)
+                .setShortLabel(cmd.name.take(10))
+                .setLongLabel("${cmd.name} · ${cmd.summary()}")
+                .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(
+                    Intent(this, MainActivity::class.java)
+                        .setAction(Intent.ACTION_VIEW)
+                        .putExtra("quick", cmd.id)
+                )
+                .build()
+        }
+        // 逐个增删，避免整体 setDynamicShortcuts 清掉语音快捷方式之外的东西
+        val wantedIds = wanted.map { it.id }.toSet()
+        val toRemove = (existing - wantedIds).toList()
+        if (toRemove.isNotEmpty()) manager.removeDynamicShortcuts(toRemove)
+        wanted.forEach { cmd ->
+            val current = list.firstOrNull { it.id == cmd.id }
+            if (current != null) manager.updateShortcuts(listOf(current))
+        }
+        val missing = wantedIds - existing
+        if (missing.isNotEmpty()) {
+            manager.addDynamicShortcuts(list.filter { it.id in missing })
+        }
+    }
+
+    private fun removeQuickShortcut(id: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+        getSystemService(ShortcutManager::class.java).removeDynamicShortcuts(listOf(id))
+    }
+
+    private fun pendingQuickCommand(id: String): QuickCommand? =
+        quickCommands.firstOrNull { it.id == id }
 
     // ---------- 小米云直连 ----------
 
@@ -1212,15 +1331,33 @@ class MainActivity : Activity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val cmd = intent?.getStringExtra("cmd")?.takeIf { it.isNotBlank() } ?: return
+        val cmd = intent?.getStringExtra("cmd")?.takeIf { it.isNotBlank() }
+        val quickId = intent?.getStringExtra("quick")?.takeIf { it.isNotBlank() }
+        if (cmd == null && quickId == null) return
+        if (quickId != null) {
+            // 桌面快捷方式入口：连上 HA 后执行对应指令
+            when {
+                token.isBlank() -> {
+                    showVoice(false)
+                    toast("请先到「我的」页连接 Home Assistant")
+                }
+                entities.isNotEmpty() -> pendingQuickCommand(quickId)?.let { runQuickCommand(it) }
+                else -> {
+                    pendingQuick = quickId
+                    loadEntities(true)
+                }
+            }
+            return
+        }
+        val text = cmd ?: return
         showVoice(true)
-        pendingCommand = cmd
+        pendingCommand = text
         when {
-            token.isBlank() -> voice.message("已收到「$cmd」，请先到「我的」页连接 Home Assistant")
-            cmd == "语音" -> voice.startListening()
+            token.isBlank() -> voice.message("已收到「$text」，请先到「我的」页连接 Home Assistant")
+            text == "语音" -> voice.startListening()
             entities.isNotEmpty() -> {
                 pendingCommand = null
-                voice.runText(cmd)
+                voice.runText(text)
             }
             else -> loadEntities(true)
         }
@@ -1235,6 +1372,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         when {
+            quickSheet.isOpen -> quickSheet.close()
             miSpeakerSheet.isOpen -> miSpeakerSheet.close()
             miSheet.isOpen -> miSheet.close()
             sheet.isOpen -> sheet.close()

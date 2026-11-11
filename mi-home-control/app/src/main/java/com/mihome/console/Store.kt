@@ -131,6 +131,28 @@ class Store(activity: Activity) {
         prefs.edit().putString("favorites", JSONArray(ids.toList()).toString()).apply()
     }
 
+    // ---------- 快捷指令 ----------
+
+    fun loadQuickCommands(): MutableList<QuickCommand> {
+        val raw = prefs.getString("quick_commands", null) ?: return mutableListOf()
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<QuickCommand>()
+            for (i in 0 until arr.length()) {
+                runCatching { out.add(QuickCommand.from(arr.getJSONObject(i))) }
+            }
+            out
+        } catch (e: Exception) {
+            mutableListOf()
+        }
+    }
+
+    fun saveQuickCommands(commands: List<QuickCommand>) {
+        val arr = JSONArray()
+        commands.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("quick_commands", arr.toString()).apply()
+    }
+
     // ---------- 离线缓存（HA） ----------
 
     data class CacheData(

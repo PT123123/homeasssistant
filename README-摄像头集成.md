@@ -103,3 +103,36 @@ HA 集成只认统一后的 `motion_event`，不知道事件来自哪一端；�
    按约定没有换 shell 绕过，`xiaomicamera/` 原目录**完全未动**。
 4. 用户决定：**自己在资源管理器里按 Delete**，把目录送进回收站。
    注意 `.workbuddy/` 是项目元数据，建议删除前先拖出保留。
+
+## 本机 Home Assistant（WSL2，2026-11-12 搭建）
+
+**部署形态**：WSL2 Ubuntu-24.04 内 HA Core 2026.2.3（venv `/root/ha-venv`），
+配置目录在本仓库 `ha_config/`（Windows 侧，拷到别的机器即可迁移）。
+
+- **已装集成**：`custom_components/` 下三个——
+  ① `xiaomi_camera`（本项目，已配置 entry「小米摄像头 · livingroom」，webhook 已通）；
+  ② `xiaomi_home`（小米官方米家集成）；③ `xiaomi_miot`（社区）。
+  后两个需在 HA 界面（设置 → 添加集成）登录小米账号后设备才进来。
+- **闭环已验证**：xiaomicamera-cpp `--ha-push` → webhook → 事件入库 →
+  binary_sensor「运动检测」+ sensor「今日事件/峰值/最近一次事件」全部联动。
+- **访问**：http://127.0.0.1:8123 ；账号 mihome，密码与 token 见
+  `ha_config/.local_secret`（已被 .gitignore 排除，勿外传）；
+  webhook 地址存 `ha_config/.local_secret.webhook`。
+- **启动**：手动跑 `start_ha.bat`（工作区根）；要开机自启就把这个 bat
+  拖进「shell:startup」文件夹（本会话沙箱拦了写入，需手动放一次）。
+- **面板**：`ha_config/ui-lovelace.yaml`（YAML 模式）+ `themes/mihome_dark.yaml`
+  深色主题（用户 → 主题里选）。
+- **迁移到其它机器**：装 WSL2 + python3.13 venv（或直接 HAOS），把 `ha_config/`
+  拷过去 `hass -c <路径>` 即可；sqlite 记录库在 WSL 内 `/root/ha.db`，
+  摄像头事件内存态重启清零。
+
+## APK v0.10.0（versionCode 12）
+
+- **快捷指令**：首页新增「快捷指令」区（组合动作卡片，点击顺序执行、长按编辑）；
+  编辑器支持从可控实体添加 开/关/26°/运行/按下/启动 等动作序列；
+  内置 回家/离家/晚安/起床 四个模板按现有设备自动填充；
+  可注册成**动态桌面快捷方式**（长按应用图标可见，直接一键执行）。
+  数据存本机 prefs，随 Store 其它配置一起走。
+- 构建与验证：`gradlew assembleDebug --offline` 通过、`testDebugUnitTest` 通过、
+  已 `lanpub add` 入仓库（`com.mihome.console_12.apk`），同步副本到根目录
+  `MiHomeControl-debug.apk`。

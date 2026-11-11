@@ -29,3 +29,10 @@ mi-home-control/.idea/
 *.apk
 *.jks
 *.keystore
+
+# ===== 本机 Home Assistant（WSL2）运行时目录：只入库配置样例 =====
+ha_config/**
+!ha_config/configuration.yaml
+!ha_config/ui-lovelace.yaml
+!ha_config/themes/
+!ha_config/themes/**

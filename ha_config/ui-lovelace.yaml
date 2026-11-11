@@ -1,0 +1,94 @@
+# 米家控制台 · HA 仪表盘（深色，按房间/摄像头/快捷动作组织）
+# configuration.yaml 里 lovelace: mode: yaml 才会读本文件；改完开发者工具里
+# 「重新加载 YAML」或重启即可。
+title: 米家控制台
+background: var(--primary-background-color)
+views:
+  - title: 首页
+    path: home
+    icon: mdi:home-assistant
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: markdown
+            content: >-
+              ## 🏠 米家控制台
+              摄像头事件联动 · 设备控制 · 快捷指令
+
+      - type: horizontal-stack
+        cards:
+          - type: gauge
+            entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian
+            name: 今日事件
+            min: 0
+            max: 50
+            severity:
+              green: 0
+              yellow: 20
+              red: 40
+          - type: entity
+            entity: binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
+            name: 运动检测
+
+      - type: picture-glance
+        title: 摄像头 · 实时画面
+        entities:
+          - binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
+          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_feng_zhi
+          - sensor.xiao_mi_she_xiang_tou_livingroom_zui_jin_yi_ci_shi_jian
+        camera_image: camera.xiao_mi_she_xiang_tou_livingroom_shi_shi_hua_mian
+
+      - type: entities
+        title: 摄像头分析
+        entities:
+          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian
+          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_feng_zhi
+          - sensor.xiao_mi_she_xiang_tou_livingroom_zui_jin_yi_ci_shi_jian
+          - sensor.xiao_mi_she_xiang_tou_livingroom_yi_chu_li_zheng
+
+      - type: logbook
+        title: 事件日志
+        entities:
+          - binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
+        hours_to_show: 24
+
+  - title: 摆放阶段
+    path: scenes
+    icon: mdi:map-marker-move
+    cards:
+      - type: markdown
+        content: >-
+          **说明**：本机 C++ 分析器（xiaomicamera-cpp）按时间序聚类出摄像头摆放阶段
+          （场景 A→B→C，不回头），结果见 `out/reports/scenes.html`；
+          这里的设备卡片需要登录米家账号（设置 → 添加集成 → Xiaomi Home）后出现。
+
+      - type: entities
+        title: 快捷动作（对应 APK 快捷指令）
+        entities:
+          - entity: group.all_lights
+            name: 所有灯
+          - entity: group.all_covers
+            name: 所有窗帘
+
+      - type: button
+        name: 生成摄像头日报
+        icon: mdi:file-chart
+        tap_action:
+          action: call-service
+          service: xiaomi_camera.generate_report
+          target: {}
+
+  - title: 设置向导
+    path: setup
+    icon: mdi:cog
+    cards:
+      - type: markdown
+        content: >-
+          ### 米家接入三步
+          1. **Xiaomi Home（官方）**：设置 → 设备与服务 → 添加集成 → 搜索
+             `Xiaomi Home` → 登录小米账号 → 选区域 → 设备自动进来。
+          2. **xiaomi_miot（社区）**：同上，搜索 `Xiaomi Miot Auto`，支持本地
+             token 模式（更快）。
+          3. **摄像头联动**：xiaomicamera-cpp / APK 的 webhook 已接好
+             （本集成 entry「小米摄像头 · livingroom」）。
+             webhook 地址：`http://<HA地址>:8123/api/webhook/<见 .local_secret.webhook>`
