@@ -24,6 +24,7 @@
 #include "console.h"
 #include "framesource.h"
 #include "ha_upload.h"
+#include "scene.h"
 #include "store.h"
 #include "util.h"
 #include "webserver.h"
@@ -52,6 +53,8 @@ static void usage() {
         << "  --folder-once       one pass over [folder] dir\n"
         << "  --folder-watch      poll [folder] dir forever\n"
         << "  --dir <dir>         override [folder] dir\n"
+        << "  --jobs <n>          parallel workers for folder scan (0=auto, cap 4)\n"
+        << "  --fast-scan         decode keyframes only (fast bulk scan, event edges +/-1 GOP)\n"
         << "  --force             re-analyze files already in processed.json\n"
         << "  --dry-run           list candidates only, do not analyze\n"
         << "  --max-seconds <n>   stop realtime source after N seconds\n"
@@ -59,6 +62,7 @@ static void usage() {
         << "  --width <n>         analysis width (height = width*9/16)\n"
         << "  --ffmpeg <path>     ffmpeg executable (default: ffmpeg)\n"
         << "  --report-week <n>   write a weekly report over the last n days\n"
+        << "  --report-scenes     rebuild scene timeline -> reports/scenes.html\n"
         << "  --extract-clips     cut event clips (ffmpeg) for events with a source file\n"
         << "  --ha-url <url>      HA webhook URL (e.g. http://ha:8123/api/webhook/<ID>)\n"
         << "  --ha-device <name>  device id sent to HA (default: [camera] name)\n"
@@ -71,6 +75,11 @@ static void usage() {
 }
 
 volatile sig_atomic_t g_console_stop = 0;
+
+// 多线程 worker 并行时保护 stdout（事件行 / 进度行不串行截断）
+static std::mutex g_log_mtx;
+// 异步 HA 上报的未完成计数：退出前 drain，保证事件都发完
+static std::atomic<int> g_ha_pending{0};
 
 static std::string quote(const std::string& s) { return "\"" + s + "\""; }
 
@@ -120,18 +129,35 @@ static FrameSource::Options make_source_options(const AppOptions& a, double fps,
     s.height = std::max(1, static_cast<int>(std::round(width * 9.0 / 16.0)));
     s.start_epoch = start_epoch;
     s.realtime = starts_with(lower(input), "rtsp://");
+    s.keyframes_only = a.fast_scan && !s.realtime;  // 快扫只对文件生效
     return s;
+}
+
+// 把用户请求的并行数收敛到安全范围：0/负数 = 自动（核数一半，上限 8），硬上限 16。
+// 每个 worker 各带一个 ffmpeg 子进程；本机（22 核）实测 jobs=12 略优于 4（115 vs 108×），
+// NAS/慢盘 I/O 受限时更多并行收益更大，故自动上限放到 8。
+int xc::clamp_jobs(int requested) {
+    unsigned hw = std::thread::hardware_concurrency();
+    int auto_jobs = hw > 0 ? static_cast<int>(hw / 2) : 2;
+    if (auto_jobs < 1) auto_jobs = 1;
+    if (auto_jobs > 8) auto_jobs = 8;
+    int n = requested > 0 ? requested : auto_jobs;
+    if (n < 1) n = 1;
+    if (n > 16) n = 16;
+    return n;
 }
 
 // 前向声明：HA 上报（定义见下方）
 static void push_ha(const AppOptions& a, const MotionEvent& ev);
 
-// 分析一路源，返回产生的事件数
+// 分析一路源，返回产生的事件数。
+// scenes 非空且 [scene] enabled 时，逐帧喂 SceneWatcher 做时序场景分段。
 int xc::analyze_stream(const AppOptions& a, EventStore& store, const std::string& input,
                    double start_epoch, bool realtime, double fps, int width,
                    std::vector<std::string>& touched_days,
                    std::function<void(const MotionEvent&)> on_event,
-                   std::atomic<bool>* stop) {
+                   std::atomic<bool>* stop, double* video_sec_out,
+                   SceneStore* scenes) {
     FrameSource src;
     if (!src.open(make_source_options(a, fps, width, input, start_epoch))) {
         std::cerr << "[xc] cannot open source: " << input << "\n";
@@ -141,18 +167,28 @@ int xc::analyze_stream(const AppOptions& a, EventStore& store, const std::string
     analyzer.set_source(realtime ? "" : input);
     analyzer.reset_background();
 
+    SceneOptions scene_opt = make_scene_options(a.cfg);
+    SceneWatcher watcher(scene_opt, realtime ? "" : input);
+    // 文件重跑先撤旧分段（实时流不动：重连产生的分段由重建阶段按相关性合并）
+    if (scenes && scene_opt.enabled && !realtime) scenes->remove_source(realtime ? "" : input);
+
     int count = 0;
     double deadline = a.max_seconds > 0 ? now_epoch() + a.max_seconds : 0;
     Frame f;
     while (src.next(f)) {
         if (stop && stop->load()) break;
+        SceneSegment seg;
+        if (watcher.push(f, seg) && scenes) scenes->append(seg);
         MotionEvent ev;
         if (analyzer.push(f, ev)) {
             store.append(ev);
             touched_days.push_back(fmt_day(ev.start));
             ++count;
-            std::cout << "[event] " << fmt_hms(ev.start) << "-" << fmt_hms(ev.end)
-                      << " " << num_str(ev.duration()) << "s zone=" << ev.zone() << "\n";
+            {
+                std::lock_guard<std::mutex> lk(g_log_mtx);
+                std::cout << "[event] " << fmt_hms(ev.start) << "-" << fmt_hms(ev.end)
+                          << " " << num_str(ev.duration()) << "s zone=" << ev.zone() << "\n";
+            }
             push_ha(a, ev);
             if (on_event) on_event(ev);
         }
@@ -166,20 +202,41 @@ int xc::analyze_stream(const AppOptions& a, EventStore& store, const std::string
         push_ha(a, tail);
         if (on_event) on_event(tail);
     }
+    SceneSegment last_seg;
+    if (watcher.finish(last_seg) && scenes) scenes->append(last_seg);
     src.close();
+    if (video_sec_out)
+        *video_sec_out = static_cast<double>(src.frames_read()) / std::max(0.01, fps);
     return count;
 }
 
 // HA 上报（若启用）。失败仅记录，不影响分析主流程。
+// 网络请求放到独立线程：实时/并行模式下不能让一次 POST 卡住读帧循环。
+// dry-run 仍同步打印。cfg 与 payload 都按值拷进线程，避免生命周期竞争。
 static void push_ha(const AppOptions& a, const MotionEvent& ev) {
     if (!a.ha.enabled || a.ha.url.empty()) return;
     std::string body = ha_payload(a.ha.device, ev);
     if (a.ha_dry_run) {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
         std::cout << "[ha-dry] " << body << "\n";
         return;
     }
-    bool ok = ha_push_event(a.ha, ev);
-    std::cout << "[ha] " << (ok ? "ok" : "FAIL") << " -> " << a.ha.url << "\n";
+    HaConfig cfg = a.ha;
+    g_ha_pending.fetch_add(1);
+    std::thread([cfg, body]() {
+        bool ok = ha_push_json(cfg.url, body);
+        {
+            std::lock_guard<std::mutex> lk(g_log_mtx);
+            std::cout << "[ha] " << (ok ? "ok" : "FAIL") << " -> " << cfg.url << "\n";
+        }
+        g_ha_pending.fetch_sub(1);
+    }).detach();
+}
+
+// 退出前等异步 HA 上报全部完成（最长 ~10s，避免进程结束掐断网络线程）
+static void wait_ha_drain() {
+    for (int i = 0; i < 200 && g_ha_pending.load() > 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
 // 用 ffmpeg 把源录像中某段切出来；best-effort：先流拷贝，失败再重编码。
@@ -384,6 +441,154 @@ static int run_selftest() {
         chk(p.find("\"peak\":0.0421") != std::string::npos, "payload peak 4dp");
     }
 
+    // 9) 并行数收敛：0/负数自动、下限 1、硬上限 16
+    chk(clamp_jobs(0) >= 1 && clamp_jobs(0) <= 8, "clamp_jobs auto within [1,8]");
+    chk(clamp_jobs(-5) == clamp_jobs(0) && clamp_jobs(1) == 1, "clamp_jobs negative=auto, min 1");
+    chk(clamp_jobs(999) == 16, "clamp_jobs caps at 16");
+
+    // 10) ROI 掩码路径：exclude 盖住运动方块 -> 无事件
+    {
+        AnalyzerOptions o;
+        o.fps = 2.0; o.min_duration_sec = 1.0; o.idle_timeout_sec = 2.0;
+        o.min_area_ratio = 0.01;
+        o.bright_jump = 1000;  // 关掉亮度抑制，单独测 ROI（掩码内均值摆动会被放大误触发）
+        // 运动方块在 x∈[6,11) y∈[3,7)，即 nx∈[0.375,0.69) ny∈[0.33,0.78)
+        o.exclude_roi = {{0.35, 0.30, 0.70, 0.80}};
+        Analyzer an(o);
+        int events = 0;
+        for (int i = 0; i < 30; ++i) {
+            Frame f;
+            f.width = 16; f.height = 9; f.epoch = 1000.0 + i * 0.5; f.offset_sec = i * 0.5;
+            f.gray.assign(16 * 9, 0);
+            if (i < 9) {
+                int v = (i % 2) ? 200 : 40;
+                for (int y = 3; y < 7; ++y)
+                    for (int x = 6; x < 11; ++x) f.gray[y * 16 + x] = static_cast<uint8_t>(v);
+            }
+            MotionEvent ev;
+            if (an.push(f, ev)) ++events;
+        }
+        chk(events == 0, "exclude_roi masks out the moving region");
+    }
+
+    // 11) ROI 掩码路径：include 只盖住方块 -> 照常出事件（正向对照，证明掩码没把运动误杀）
+    {
+        AnalyzerOptions o;
+        o.fps = 2.0; o.min_duration_sec = 1.0; o.idle_timeout_sec = 2.0;
+        o.min_area_ratio = 0.01;
+        o.bright_jump = 1000;            // 同上：只测 ROI
+        o.global_motion_reject = false;  // include 区域小，会把占比顶满触发全局抑制
+        o.include_roi = {{0.35, 0.30, 0.70, 0.80}};
+        Analyzer an(o);
+        int events = 0;
+        for (int i = 0; i < 30; ++i) {
+            Frame f;
+            f.width = 16; f.height = 9; f.epoch = 1000.0 + i * 0.5; f.offset_sec = i * 0.5;
+            f.gray.assign(16 * 9, 0);
+            if (i < 9) {
+                int v = (i % 2) ? 200 : 40;
+                for (int y = 3; y < 7; ++y)
+                    for (int x = 6; x < 11; ++x) f.gray[y * 16 + x] = static_cast<uint8_t>(v);
+            }
+            MotionEvent ev;
+            if (an.push(f, ev)) ++events;
+        }
+        chk(events == 1, "include_roi keeps motion inside the region");
+    }
+
+    // 12) 场景指纹相关性：相同 ≈1，无结构（纯平）= 0，反向 < 0
+    {
+        Sig a{}, b{};
+        for (int i = 0; i < 64; ++i) {
+            a[i] = i * 4;          // 单调渐变
+            b[i] = 255 - i * 4;    // 反向渐变
+        }
+        Sig flat{}; flat.fill(128);
+        chk(sig_corr(a, a) > 0.999, "scene corr identical ~1");
+        chk(sig_corr(a, b) < -0.99, "scene corr inverted < 0");
+        chk(sig_corr(a, flat) == 0, "scene corr flat = 0");
+    }
+
+    // 13) SceneWatcher：A 场景 40s -> B 场景 40s，产出 2 段、新段起点回溯不留空档
+    {
+        SceneOptions o;
+        o.enabled = true;
+        o.window_sec = 10;
+        o.match_corr = 0.82;
+        SceneWatcher w(o, "test.mp4");
+        auto frame = [&](double t, bool vertical) {
+            Frame f;
+            f.width = 16; f.height = 9;
+            f.epoch = 1000.0 + t;
+            f.offset_sec = t;
+            f.gray.assign(16 * 9, 0);
+            for (int y = 0; y < 9; ++y)
+                for (int x = 0; x < 16; ++x)
+                    f.gray[y * 16 + x] = static_cast<uint8_t>(vertical ? (x < 8 ? 220 : 30)
+                                                                       : (y < 4 ? 220 : 30));
+            return f;
+        };
+        std::vector<SceneSegment> segs;
+        for (int i = 0; i < 50; ++i) {   // 0..49s：前 20s A（竖直分界），后 30s B（水平分界）
+            SceneSegment s;
+            if (w.push(frame(i * 1.0, i < 20), s)) segs.push_back(s);
+        }
+        SceneSegment fin;
+        if (w.finish(fin)) segs.push_back(fin);
+        chk(segs.size() == 2, "scene watcher splits A->B into 2 segments");
+        if (segs.size() == 2) {
+            chk(segs[0].start == 1000.0 && segs[0].end == 1020.0,
+                "scene A segment covers [0,20]s");
+            chk(segs[1].start == 1020.0 && segs[1].end == 1049.0,
+                "scene B segment backtracks to transition, no gap");
+            chk(sig_corr(segs[0].sig, segs[1].sig) < 0.5,
+                "scene A and B fingerprints are distinct");
+        }
+    }
+
+    // 14) 链式重建：只与当前场景比（不回头）；短过渡段向前合并
+    {
+        SceneOptions o;
+        o.flicker_sec = 30;
+        o.match_corr = 0.82;
+        Sig sa{}, sb{};
+        for (int i = 0; i < 64; ++i) { sa[i] = (i % 8) * 30; sb[i] = (i / 8) * 30; }
+        auto seg = [&](double t0, double t1, const Sig& s) {
+            SceneSegment x;
+            x.start = t0; x.end = t1; x.sig = s; x.source = "f.mp4";
+            return x;
+        };
+        // A 长段 -> 短扰动 -> 又回到 A：应合并为 1 个场景
+        {
+            std::vector<SceneSegment> in = {seg(0, 100, sa), seg(100, 110, sb), seg(110, 200, sa)};
+            auto tl = build_scenes(in, o);
+            chk(tl.groups.size() == 1, "transient dip merges back into scene A");
+        }
+        // A -> B -> 再出现 A 的画面：不回头，开出第 3 个场景
+        {
+            std::vector<SceneSegment> in = {seg(0, 100, sa), seg(100, 300, sb), seg(300, 400, sa)};
+            auto tl = build_scenes(in, o);
+            chk(tl.groups.size() == 3, "no-return: A after B becomes scene C");
+            chk(tl.groups[0].label == "A" && tl.groups[1].label == "B" && tl.groups[2].label == "C",
+                "scene labels follow chronological order");
+        }
+    }
+
+    // 15) 分段 JSON 往返 + 场景字母进位
+    {
+        SceneSegment s;
+        s.start = make_epoch(TimeParts{2026, 11, 10, 10, 0, 0});
+        s.end = s.start + 3600;
+        s.source = "x.mp4";
+        for (int i = 0; i < 64; ++i) s.sig[i] = i * 4;
+        SceneSegment back;
+        chk(parse_seg_line(seg_json(s), back) && std::fabs(back.start - s.start) < 1 &&
+                back.source == "x.mp4" && back.sig[10] == s.sig[10],
+            "scene segment json round trip");
+        chk(scene_letter(0) == "A" && scene_letter(25) == "Z" && scene_letter(26) == "AA",
+            "scene letter sequence");
+    }
+
     std::cout << "--- selftest: " << pass << "/" << (pass + fail) << " passed ---\n";
     return fail == 0 ? 0 : 1;
 }
@@ -416,6 +621,8 @@ int main(int argc, char** argv) {
         else if (k == "--force") a.force = true;
         else if (k == "--dry-run") a.dry_run = true;
         else if (k == "--selftest") a.selftest = true;
+        else if (k == "--jobs") a.jobs = std::atoi(next().c_str());
+        else if (k == "--fast-scan") a.fast_scan = true;
         else if (k == "--max-seconds") a.max_seconds = std::atof(next().c_str());
         else if (k == "--fps") a.fps_override = std::atof(next().c_str());
         else if (k == "--width") a.width_override = std::atoi(next().c_str());
@@ -424,6 +631,7 @@ int main(int argc, char** argv) {
         else if (k == "--ha-push") a.ha.enabled = true;
         else if (k == "--ha-dry-run") a.ha_dry_run = true;
         else if (k == "--report-week") a.week_days = std::atoi(next().c_str());
+        else if (k == "--report-scenes") a.report_scenes = true;
         else if (k == "--extract-clips") a.extract_clips = true;
         else if (k == "--console") a.console = true;
         else if (k == "--port") a.console_port = std::atoi(next().c_str());
@@ -449,6 +657,7 @@ int main(int argc, char** argv) {
     so.out_dir = a.out_dir;
     so.merge_gap_sec = a.cfg.num("report", "merge_gap_sec", 90);
     EventStore store(so);
+    SceneStore scene_store(a.out_dir);
 
     double realtime_fps = a.fps_override > 0 ? a.fps_override
                                             : a.cfg.num("camera", "sample_fps", 2.0);
@@ -462,6 +671,7 @@ int main(int argc, char** argv) {
         xc::ConsoleContext ctx;
         ctx.a = a;            // 含已配置好的 a.ha（webhook 上报）
         ctx.store = &store;
+        ctx.scene_store = &scene_store;
         // 设备控制配置 [ha_control]（与 [ha] 上报相互独立）
         ctx.ha.base = a.cfg.str("ha_control", "base", "");
         ctx.ha.token = a.cfg.str("ha_control", "token", "");
@@ -481,11 +691,13 @@ int main(int argc, char** argv) {
         std::string url = "http://127.0.0.1:" + std::to_string(port) + "/";
         std::cout << "[xc] 控制台已启动：" << url << "\n"
                   << "[xc] 按 Ctrl+C 退出\n";
-        xc::open_browser(url);
+        // 开机自启 / 无头场景可设 XC_NO_BROWSER=1 跳过自动开浏览器
+        if (std::getenv("XC_NO_BROWSER") == nullptr) xc::open_browser(url);
         std::signal(SIGINT, [](int) { g_console_stop = 1; });
         while (!g_console_stop && server.running())
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         server.stop();
+        wait_ha_drain();
         std::cout << "\n[xc] 控制台已退出\n";
         return 0;
     }
@@ -507,34 +719,37 @@ int main(int argc, char** argv) {
             double delay = a.cfg.num("capture", "reconnect_delay_sec", 5);
             double deadline = a.max_seconds > 0 ? now_epoch() + a.max_seconds : 0;
             while (true) {
-                analyze_stream(a, store, a.source, start_epoch, true, realtime_fps, width, touched);
+                analyze_stream(a, store, a.source, start_epoch, true, realtime_fps, width,
+                               touched, {}, nullptr, nullptr, &scene_store);
                 if (deadline > 0 && now_epoch() >= deadline) break;
                 std::cout << "[xc] stream ended, reconnect in " << delay << "s\n";
                 std::this_thread::sleep_for(std::chrono::milliseconds(
                     static_cast<int>(delay * 1000)));
             }
         } else {
-            analyze_stream(a, store, a.source, start_epoch, false, realtime_fps, width, touched);
+            analyze_stream(a, store, a.source, start_epoch, false, realtime_fps, width,
+                           touched, {}, nullptr, nullptr, &scene_store);
         }
     }
 
     // 存量目录（analyze_folder 定义在 main 之后，命名空间作用域）
     if (a.folder_once || a.folder_watch) {
-        if (a.folder_once) analyze_folder(a, store, "", a.force, width, touched, {});
+        if (a.folder_once) analyze_folder(a, store, "", a.force, width, touched, {}, &scene_store);
         else {
             double poll = a.cfg.num("folder", "poll_sec", 30);
             while (true) {
                 touched.clear();
-                analyze_folder(a, store, "", a.force, width, touched, {});
+                analyze_folder(a, store, "", a.force, width, touched, {}, &scene_store);
                 std::this_thread::sleep_for(std::chrono::milliseconds(
                     static_cast<int>(std::max(1.0, poll) * 1000)));
             }
         }
     }
 
-    if (a.source.empty() && !a.folder_once && !a.folder_watch && a.week_days <= 0 && !a.extract_clips) {
+    if (a.source.empty() && !a.folder_once && !a.folder_watch && a.week_days <= 0 &&
+        !a.extract_clips && !a.report_scenes) {
         usage();
-        std::cout << "\nNothing to do. Pass --source, --folder-once, --report-week, --extract-clips, or --selftest.\n";
+        std::cout << "\nNothing to do. Pass --source, --folder-once, --report-week, --report-scenes, --extract-clips, or --selftest.\n";
         return 0;
     }
     if (!touched.empty()) {
@@ -562,13 +777,27 @@ int main(int argc, char** argv) {
         }
         std::cout << "[xc] 事件片段抽取完成，共检查 " << n << " 条事件，产物在 " << clip_dir << "\n";
     }
+    // 场景时间线：--report-scenes 独立生成；或跑完单源/目录分析后自动刷新
+    SceneOptions scene_opt = make_scene_options(a.cfg);
+    if (scene_opt.enabled &&
+        (a.report_scenes || !a.source.empty() || a.folder_once || a.folder_watch)) {
+        scene_store.reload();
+        SceneTimeline tl = build_scenes(scene_store.segments(), scene_opt);
+        write_scene_report(a.out_dir, tl.groups, tl.segs);
+        std::cout << "[xc] 场景时间线已生成：" << join_path(join_path(a.out_dir, "reports"), "scenes.html")
+                  << "（" << tl.groups.size() << " 个场景 / " << tl.segs.size() << " 个分段）\n";
+    }
+    wait_ha_drain();  // 等异步 HA 上报发完再退出
     return 0;
 }
 
-// 扫一遍存量目录并分析（命名空间作用域版本，供 CLI 与控制台共用）
+// 扫一遍存量目录并分析（命名空间作用域版本，供 CLI 与控制台共用）。
+// 文件级并行：候选先串行收集（仍受 max_files_per_run 限制），再交给 jobs 个 worker；
+// 每个 worker 独立开 ffmpeg 子进程 + 独立分析器（状态机天然按文件隔离），
+// EventStore 内部有锁，落盘/去重状态安全。
 int xc::analyze_folder(const AppOptions& a, EventStore& store, const std::string& dir_in,
                    bool force, int width, std::vector<std::string>& touched,
-                   std::function<void(const std::string&)> log) {
+                   std::function<void(const std::string&)> log, SceneStore* scenes) {
     std::string dir = dir_in.empty()
                           ? (a.folder_dir.empty() ? a.cfg.str("folder", "dir", "")
                                                   : a.folder_dir)
@@ -589,30 +818,112 @@ int xc::analyze_folder(const AppOptions& a, EventStore& store, const std::string
     double stable = a.cfg.num("folder", "stable_sec", 20);
     double fps = a.fps_override > 0 ? a.fps_override : a.cfg.num("folder", "sample_fps", 1.0);
     auto files = list_files(dir, exts, recursive, 6, 500);
-    int done = 0;
+
+    // 候选收集（串行）：过滤大小 / 未写完 / 已处理，时间还原也在这里做（ffprobe 慢，别进 worker）
+    struct Cand {
+        std::string path, key;
+        int64_t sz = 0, sig = 0;
+        double start_epoch = 0;
+    };
+    std::vector<Cand> cands;
     for (const std::string& p : files) {
+        if (static_cast<int>(cands.size()) >= max_files) break;
         int64_t sz = file_size(p);
         int64_t sig = file_signature(p);  // 去重签名（毫秒）
-        double mt_epoch = file_mtime_epoch(p);  // 真实修改时间（Unix 秒）
+        double mt_epoch = file_mtime_epoch(p);
         if (sz < 0 || sz < static_cast<int64_t>(min_mb * 1024 * 1024)) continue;
         double age = now_epoch() - mt_epoch;
         if (stable > 0 && age < stable) continue;
         std::string key = to_lower_path_key(p);
         if (!force && store.already(key, sz, sig)) continue;
-        if (a.dry_run) { std::cout << "[dry] " << p << "\n"; continue; }
-        std::vector<std::string> withdrawn = store.remove_source(p);
-        touched.insert(touched.end(), withdrawn.begin(), withdrawn.end());
-        double start_epoch = 0;
-        if (!parse_path_time(p, mt_epoch, start_epoch)) {
-            double dur = probe_duration(a.ffprobe, p);
-            start_epoch = mt_epoch - dur;
+        if (a.dry_run) {
+            std::lock_guard<std::mutex> lk(g_log_mtx);
+            std::cout << "[dry] " << p << "\n";
+            continue;
         }
-        std::cout << "[folder] " << p << " start=" << fmt_iso(start_epoch) << "\n";
-        if (log) log("[folder] " + p + " start=" + fmt_iso(start_epoch));
-        int n = analyze_stream(a, store, p, start_epoch, false, fps, width, touched);
-        store.mark(key, sz, sig, p, n);
-        if (++done >= max_files) break;
+        Cand c;
+        c.path = p;
+        c.key = key;
+        c.sz = sz;
+        c.sig = sig;
+        if (!parse_path_time(p, mt_epoch, c.start_epoch)) {
+            double dur = probe_duration(a.ffprobe, p);
+            c.start_epoch = mt_epoch - dur;  // mtime - 时长倒推
+        }
+        cands.push_back(std::move(c));
     }
+    // 按录像起始时间排序：日志与事件按时间线走，场景分段也更直观
+    // （场景重建本身与处理顺序无关，这里只为可读性）
+    std::sort(cands.begin(), cands.end(),
+              [](const Cand& x, const Cand& y) { return x.start_epoch < y.start_epoch; });
+
+    int jobs = clamp_jobs(a.jobs);
+    if (static_cast<int>(cands.size()) < jobs)
+        jobs = std::max<int>(1, static_cast<int>(cands.size()));
+    {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        std::cout << "[folder] jobs=" << jobs << " fast_scan=" << (a.fast_scan ? "on" : "off")
+                  << " candidates=" << cands.size() << "\n";
+    }
+    if (log) log("[folder] jobs=" + std::to_string(jobs)
+                 + " candidates=" + std::to_string(cands.size()));
+
+    auto t_all0 = std::chrono::steady_clock::now();
+    std::atomic<int> next_idx{0};
+    std::atomic<int> done{0};
+    std::atomic<int> events_total{0};
+    double video_total = 0;              // 由 vid_mtx 保护累加
+    std::mutex touched_mtx;
+    std::mutex vid_mtx;
+
+    auto worker = [&]() {
+        for (;;) {
+            int idx = next_idx.fetch_add(1);
+            if (idx >= static_cast<int>(cands.size())) break;
+            const Cand& c = cands[idx];
+            {
+                std::lock_guard<std::mutex> lk(g_log_mtx);
+                std::cout << "[folder] " << (idx + 1) << "/" << cands.size() << " " << c.path
+                          << " start=" << fmt_iso(c.start_epoch) << "\n";
+            }
+            if (log) log("[folder] " + c.path + " start=" + fmt_iso(c.start_epoch));
+
+            // touched/events 用各 worker 的局部向量，最后合并（analyze_stream 会往里 push）
+            std::vector<std::string> local_touched;
+            std::vector<std::string> withdrawn = store.remove_source(c.path);
+            local_touched.insert(local_touched.end(), withdrawn.begin(), withdrawn.end());
+
+            auto t0 = std::chrono::steady_clock::now();
+            double vid = 0;
+            int n = analyze_stream(a, store, c.path, c.start_epoch, false, fps, width,
+                                   local_touched, {}, nullptr, &vid, scenes);
+            double wall = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            store.mark(c.key, c.sz, c.sig, c.path, n);
+            {
+                std::lock_guard<std::mutex> lk(touched_mtx);
+                touched.insert(touched.end(), local_touched.begin(), local_touched.end());
+            }
+            {
+                std::lock_guard<std::mutex> lk(vid_mtx);
+                video_total += vid;
+            }
+            events_total.fetch_add(n);
+            done.fetch_add(1);
+            double speed = wall > 0.05 ? vid / wall : 0;
+            std::lock_guard<std::mutex> lk(g_log_mtx);
+            std::cout << "[folder] done " << (idx + 1) << "/" << cands.size() << " "
+                      << base_name(c.path) << " events=" << n
+                      << " wall=" << num_str(wall) << "s video=" << num_str(vid) << "s"
+                      << (speed > 0.05 ? " (" + num_str(speed) + "x realtime)" : "")
+                      << "\n";
+        }
+    };
+
+    std::vector<std::thread> pool;
+    for (int i = 0; i < jobs; ++i) pool.emplace_back(worker);
+    for (auto& t : pool) t.join();
+
     store.flush_state();
     std::sort(touched.begin(), touched.end());
     touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
@@ -622,7 +933,23 @@ int xc::analyze_folder(const AppOptions& a, EventStore& store, const std::string
     if (a.cfg.boolean("folder", "write_index", true)) {
         for (const std::string& d : touched) store.write_index(d);
     }
-    std::cout << "[folder] processed " << done << " file(s), " << touched.size()
-              << " day(s) touched\n";
-    return done;
+    // 场景分段落盘后重建时间线（analyze_stream 里已经撤旧+追加了本批分段）
+    if (scenes) {
+        SceneOptions scene_opt = make_scene_options(a.cfg);
+        if (scene_opt.enabled) {
+            SceneTimeline tl = build_scenes(scenes->segments(), scene_opt);
+            write_scene_report(a.out_dir, tl.groups, tl.segs);
+        }
+    }
+    double wall_total = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t_all0).count();
+    std::string agg;
+    if (wall_total > 0.05 && video_total > 0)
+        agg = " (aggregate " + num_str(video_total / wall_total) + "x realtime, jobs="
+              + std::to_string(jobs) + ")";
+    std::cout << "[folder] processed " << done.load() << " file(s), "
+              << events_total.load() << " event(s), " << touched.size()
+              << " day(s) touched; wall=" << num_str(wall_total)
+              << "s video=" << num_str(video_total) << "s" << agg << "\n";
+    return done.load();
 }

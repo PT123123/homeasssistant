@@ -43,6 +43,21 @@ bool Analyzer::pixel_enabled(int x, int y, int w, int h) const {
     return true;
 }
 
+void Analyzer::ensure_mask(int w, int h) {
+    if (mask_w_ == w && mask_h_ == h && !mask_.empty()) return;
+    mask_w_ = w;
+    mask_h_ = h;
+    mask_.assign(static_cast<size_t>(w) * h, 0);
+    int valid = 0;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (pixel_enabled(x, y, w, h)) {
+                mask_[static_cast<size_t>(y) * w + x] = 1;
+                ++valid;
+            }
+    mask_valid_ = valid;
+}
+
 FrameResult Analyzer::compare(const Frame& f) {
     FrameResult res;
     const size_t n = f.gray.size();
@@ -51,16 +66,16 @@ FrameResult Analyzer::compare(const Frame& f) {
     int h = f.height;
     if (w <= 0 || h <= 0 || static_cast<size_t>(w) * h != n) return res;
 
+    ensure_mask(w, h);
+    if (mask_valid_ == 0) return res;
+    const int valid = mask_valid_;
+
     double sum_cur = 0;
-    int valid = 0;
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            if (!pixel_enabled(x, y, w, h)) continue;
-            sum_cur += f.gray[static_cast<size_t>(y) * w + x];
-            ++valid;
-        }
-    }
-    if (valid == 0) return res;
+    const uint8_t* cur = f.gray.data();
+    const uint8_t* m = mask_.data();
+    const int total = w * h;
+    for (int i = 0; i < total; ++i)
+        if (m[i]) sum_cur += cur[i];
     double cur_mean = sum_cur / valid;
 
     if (prev_.size() != n) {
@@ -81,16 +96,14 @@ FrameResult Analyzer::compare(const Frame& f) {
 
     long changed = 0;
     double sx = 0, sy = 0;
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            size_t i = static_cast<size_t>(y) * w + x;
-            if (!pixel_enabled(x, y, w, h)) continue;
-            int d = static_cast<int>(f.gray[i]) - static_cast<int>(prev_[i]);
-            if (std::abs(d) >= opt_.diff_threshold) {
-                ++changed;
-                sx += x;
-                sy += y;
-            }
+    const uint8_t* prv = prev_.data();
+    for (int i = 0; i < total; ++i) {
+        if (!m[i]) continue;
+        int d = static_cast<int>(cur[i]) - static_cast<int>(prv[i]);
+        if (std::abs(d) >= opt_.diff_threshold) {
+            ++changed;
+            sx += i % w;
+            sy += i / w;
         }
     }
     prev_ = f.gray;

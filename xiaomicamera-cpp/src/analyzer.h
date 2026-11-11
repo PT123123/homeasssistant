@@ -79,6 +79,12 @@ private:
     bool in_event_ = false;
     MotionEvent ev_;
     double last_frame_epoch_ = 0;
+
+    // ROI 掩码缓存：按帧尺寸构建一次，逐帧只查表（免去每像素除法 + rect 遍历）
+    std::vector<uint8_t> mask_;   // 1 = 参与分析
+    int mask_w_ = 0, mask_h_ = 0;
+    int mask_valid_ = 0;          // 掩码内像素数
+    void ensure_mask(int w, int h);
 };
 
 }  // namespace xc

@@ -9,8 +9,16 @@
 #include <fstream>
 #include <sstream>
 
+#include "scene.h"
+
 namespace fs = std::filesystem;
 namespace xc {
+
+// 事件时间 -> 场景字母（日报/索引/周报共用；无场景数据时返回空）
+static std::vector<SceneGroup> scene_groups_cached(const std::string& out_dir) {
+    SceneOptions opt;
+    return load_scene_timeline(out_dir, opt).groups;
+}
 
 static std::string num(double v, int digits = 4) {
     char b[64];
@@ -144,6 +152,7 @@ std::vector<Json> EventStore::load_day(const std::string& day) const {
 void EventStore::write_report(const std::string& day) {
     std::lock_guard<std::recursive_mutex> lk(mtx_);
     std::vector<Json> events = load_day(day);
+    auto scene_groups = scene_groups_cached(opt_.out_dir);
     double total = 0, peak = 0;
     int samples = 0;
     std::array<int, 24> buckets{};
@@ -211,7 +220,7 @@ void EventStore::write_report(const std::string& day) {
         h << "<div class=\"empty\">这一天没有记录到运动事件。</div>";
     } else {
         h << "<table><tr><th>开始</th><th>结束</th><th>时长</th><th>区域</th>"
-             "<th>峰值</th><th>帧数</th><th>来源</th></tr>";
+             "<th>场景</th><th>峰值</th><th>帧数</th><th>来源</th></tr>";
         for (const Json& e : events) {
             auto gs = [&](const char* k) -> std::string {
                 const Json* p = e.get(k);
@@ -224,9 +233,11 @@ void EventStore::write_report(const std::string& day) {
             std::string src = gs("source");
             if (src.empty()) src = "实时流";
             else src = base_name(src);
+            std::string sc = scene_label_at(scene_groups, parse_iso_epoch(gs("start")));
             h << "<tr><td>" << gs("start_hms") << "</td><td>" << gs("end_hms")
               << "</td><td>" << fmt_clock(gn("duration_sec")) << "</td>"
-              << "<td class=\"tag\">" << gs("zone") << "</td><td>" << num(gn("peak_motion"), 3)
+              << "<td class=\"tag\">" << gs("zone") << "</td>"
+              << "<td>" << (sc.empty() ? "—" : sc) << "</td><td>" << num(gn("peak_motion"), 3)
               << "</td><td>" << num0(gn("samples")) << "</td><td>" << src << "</td></tr>";
         }
         h << "</table>";
@@ -238,11 +249,12 @@ void EventStore::write_report(const std::string& day) {
 void EventStore::write_index(const std::string& day) {
     std::lock_guard<std::recursive_mutex> lk(mtx_);
     std::vector<Json> events = load_day(day);
+    auto scene_groups = scene_groups_cached(opt_.out_dir);
     std::ostringstream o;
     o << "# 回看索引 " << day << "\n\n"
       << "事件 ↔ 源录像 ↔ 文件内秒数。源文件只读，不改名不删除。\n\n"
-      << "| 时间 | 时长 | 区域 | 源录像 | 文件内秒数 |\n"
-      << "|---|---|---|---|---|\n";
+      << "| 时间 | 时长 | 区域 | 场景 | 源录像 | 文件内秒数 |\n"
+      << "|---|---|---|---|---|---|\n";
     for (const Json& e : events) {
         auto gs = [&](const char* k) -> std::string {
             const Json* p = e.get(k);
@@ -253,18 +265,21 @@ void EventStore::write_index(const std::string& day) {
             return p ? p->as_num(0) : 0;
         };
         std::string src = gs("source");
+        std::string sc = scene_label_at(scene_groups, parse_iso_epoch(gs("start")));
         o << "| " << gs("start_hms") << "–" << gs("end_hms") << " | "
           << fmt_clock(gn("duration_sec")) << " | " << gs("zone") << " | "
+          << (sc.empty() ? "—" : sc) << " | "
           << (src.empty() ? "实时流" : base_name(src)) << " | "
           << num(gn("clip_offset_sec"), 1) << "s |\n";
     }
-    if (events.empty()) o << "| — | — | — | 无事件 | — |\n";
+    if (events.empty()) o << "| — | — | — | — | 无事件 | — |\n";
     write_text(join_path(reports_dir(), "index_" + day + ".md"), o.str());
 }
 
 void EventStore::write_week_report(int days) {
     std::lock_guard<std::recursive_mutex> lk(mtx_);
     if (days <= 0) days = 7;
+    auto scene_groups = scene_groups_cached(opt_.out_dir);
     std::ostringstream h;
     h << "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
       << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -323,7 +338,7 @@ void EventStore::write_week_report(int days) {
         h << "<div class=\"empty\">最近 " << days << " 天没有记录到运动事件。</div>";
     } else {
         h << "<table><tr><th>日期</th><th>开始</th><th>结束</th><th>时长</th>"
-             "<th>区域</th><th>来源</th></tr>";
+             "<th>区域</th><th>场景</th><th>来源</th></tr>";
         for (auto& kv : by_day) {
             for (const Json& e : kv.second) {
                 auto gs = [&](const char* k) -> std::string {
@@ -333,9 +348,11 @@ void EventStore::write_week_report(int days) {
                     const Json* p = e.get(k); return p ? p->as_num(0) : 0;
                 };
                 std::string src = gs("source");
+                std::string sc = scene_label_at(scene_groups, parse_iso_epoch(gs("start")));
                 h << "<tr><td>" << kv.first << "</td><td>" << gs("start_hms") << "</td><td>"
                   << gs("end_hms") << "</td><td>" << fmt_clock(gn("duration_sec")) << "</td>"
-                  << "<td class=\"tag\">" << gs("zone") << "</td><td>"
+                  << "<td class=\"tag\">" << gs("zone") << "</td>"
+                  << "<td>" << (sc.empty() ? "—" : sc) << "</td><td>"
                   << (src.empty() ? "实时流" : base_name(src)) << "</td></tr>";
             }
         }

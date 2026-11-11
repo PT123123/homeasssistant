@@ -11,6 +11,7 @@ add_executable(xiaomicamera-cpp
     src/framesource.cpp
     src/analyzer.cpp
     src/store.cpp
+    src/scene.cpp
     src/ha_upload.cpp
     src/ha_rest.cpp
     src/ha_discover.cpp
@@ -30,6 +31,14 @@ endif()
 if(WIN32)
     # WinHTTP / Winsock 都是 Windows 系统库，编译期链接即可，运行时不需任何第三方 DLL
     target_link_libraries(xiaomicamera-cpp PRIVATE winhttp ws2_32)
+endif()
+
+if(WIN32 AND NOT MSVC)
+    # 静态链接 C++ 运行时：exe 不再依赖 libstdc++-6 / libgcc / libwinpthread DLL。
+    # 否则 PATH 上任何一台机器装了旧版 GCC 运行时（如 Git 自带的 mingw64 DLL），
+    # 加载时会 STATUS_ENTRYPOINT_NOT_FOUND 秒退（exit 127、无任何输出）。
+    # 静态链接后 exe 单文件即可在任意 Windows 上双击运行。
+    target_link_options(xiaomicamera-cpp PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # 纯标准库 + ffmpeg 子进程，不需要 OpenCV / ONNX / vcpkg

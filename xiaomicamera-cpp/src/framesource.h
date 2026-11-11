@@ -27,6 +27,7 @@ public:
         int height = 90;
         double start_epoch = 0;      // 文件模式：录像起始绝对时间
         bool realtime = false;       // RTSP：每帧取墙钟时间
+        bool keyframes_only = false; // 只解关键帧（-skip_frame nokey）：粗扫提速用
     };
 
     ~FrameSource() { close(); }

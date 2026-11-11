@@ -43,6 +43,8 @@ std::string fmt_hms(double epoch);                // 18:16:38
 std::string fmt_iso(double epoch);                // 2026-11-10T18:16:38
 std::string fmt_hhmm(double epoch);               // 18:16
 std::string fmt_clock(double seconds);            // 1h 02m / 3m 20s
+// fmt_iso 的逆运算（本地时区）；解析失败返回 0
+double parse_iso_epoch(const std::string& iso);
 
 // 从文件名/目录名解析录像起始时间；解析不到返回 false
 bool parse_path_time(const std::string& path, double fallback_epoch, double& out_epoch);

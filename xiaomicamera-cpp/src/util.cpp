@@ -196,6 +196,17 @@ std::string fmt_clock(double sec) {
     return std::to_string(s) + "s";
 }
 
+double parse_iso_epoch(const std::string& iso) {
+    // "2026-11-10T18:16:38"（容许空格分隔、缺秒）
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, sec = 0;
+    if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &sec) >= 5 ||
+        std::sscanf(iso.c_str(), "%d-%d-%d %d:%d:%d", &y, &mo, &d, &h, &mi, &sec) >= 5) {
+        if (y >= 1970 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)
+            return make_epoch(TimeParts{y, mo, d, h, mi, sec});
+    }
+    return 0;
+}
+
 bool parse_path_time(const std::string& path, double fallback_epoch, double& out_epoch) {
     static const std::regex TS(
         R"((20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})[-_.T ]?(\d{2})[:._-]?(\d{2})[:._-]?(\d{2}))");

@@ -23,7 +23,69 @@ Python 版靠 `numpy + opencv-python-headless`（可选 `onnxruntime`）。本�
 
 ffmpeg 用 `-vf fps=N,scale=W:H,format=gray -f rawvideo -pix_fmt gray pipe:1` 直接吐
 定长字节流，C++ 每次 `fread(W*H)` 就是一帧，**不需要任何图像库、不需要 JPEG/视频解码库**。
-结果是一个约 630 KB 的独立 exe，运行时只需要系统里能找到 `ffmpeg` / `ffprobe`。
+结果是一个约 3.8 MB 的独立 exe（C++ 运行时已静态链接，见下文「Windows 性能」），
+运行时只需要系统里能找到 `ffmpeg` / `ffprobe`。
+
+## Windows 性能（2026-11-12 实测）
+
+本机 12×60s 1080p25 H.264（testsrc2 合成、约 720s 总时长）文件夹扫描：
+
+| 模式 | 墙钟 | 吞吐 | 说明 |
+|---|---|---|---|
+| `--jobs 1` | 7.9s | **92× 实时** | ffmpeg 单实例，解码本身已多线程（12×60s 1080p） |
+| `--jobs 4` | 6.6s | **109× 实时** | 4 个 ffmpeg 并行 |
+| `--jobs 12` | 6.3s | **115× 实时** | 与文件数相同；本机 CPU 富余时收益趋缓，NAS/慢盘收益更大 |
+| `--jobs 12 --fast-scan` | 0.8s | **795× 实时** | 只解 I 帧 + 并行；事件边界 ±1 个 GOP，适合整盘回扫 |
+
+（22 核本机实测；`--jobs 0` 自动 = 核数一半、上限 8。）
+
+- **并行**（`--jobs N` / `[folder] jobs`）：文件级 worker 池，每个 worker 独立 ffmpeg 子进程
+  + 独立分析器；EventStore 内部有锁，落盘/去重安全。并行结果与串行逐字节一致（已验证）。
+  每个文件打印 `wall/video/倍速`，结尾汇总总吞吐。
+- **快扫**（`--fast-scan` / `[folder] fast_scan`）：ffmpeg 输入级 `-skip_frame nokey`，
+  只解 I 帧。时间轴仍准（fps 滤镜按 PTS 输出），但画面内容只在关键帧采样——
+  小米录像 GOP 通常 1~2s，误差可接受；基准素材 GOP 10s 时事件会漏检，属预期。
+  适合「整盘回扫建索引」，重要文件再用普通模式精扫。
+- **HA 上报异步化**：每个事件的网络 POST 放独立线程（cfg/payload 按值拷贝），
+  实时流与并行扫描都不再被网络卡住读帧；退出前 drain 全部完成。
+- **静态链接**：`-static -static-libgcc -static-libstdc++`，exe 不再依赖
+  `libstdc++-6.dll` 等运行时 DLL。此前动态链接版在 PATH 上有旧版 GCC 运行时的机器
+  （如装了 Git/Strawberry Perl）会 `STATUS_ENTRYPOINT_NOT_FOUND` 秒退（exit 127 无输出），
+  静态链接后任意 Windows 双击即用。
+- 分析器 ROI 掩码按帧尺寸缓存一次（此前每像素做两次除法 + rect 遍历）；
+  管道读帧缓冲加大到 1 MB，减少系统调用往返。
+
+## 场景聚类：自动识别「摄像头摆放阶段」（2026-11-12 新增）
+
+摄像头大多时间静止，位置几年一换、中途可能只调视角。本模块把历史录像自动归成
+**时序场景段**（场景 A → 场景 B → …），回答「这个摄像头一共有过几种摆法、各用了多久」：
+
+```
+录像 ──(每 10s 窗口压成 8x8 灰度指纹)──> 与当前场景算零均值相关（皮尔逊，抗昼夜/曝光）
+        │  >= match_corr → 同一场景（代表指纹缓动吸收季节缓变）
+        │  连续 2 窗不匹配 → 确认换场景；新段起点回溯到第一个不匹配窗口（不留空档）
+        └─ 全部分段按时间排序做链式重建：只与当前场景比、永不回头（A 跳 B 后不会并回 A），
+           < flicker_sec 的过渡/遮挡段自动并入前段；场景编号按时间顺序 A/B/C…AA…
+```
+
+- **与处理顺序无关**：分段先落盘 `data/scenes/segments.jsonl`，重建是纯函数——
+  乱序并行分析的文件、重跑的文件都能收敛到同一份时间线。
+- **产物**：`reports/scenes.html`（场景一览 + 每场景 8×8 指纹马赛克 + 切换点）；
+  日报/回看索引/周报的事件表多一列「场景」；控制台 `GET /api/scenes`。
+- **开关与参数**：`[scene] enabled/window_sec/match_corr/flicker_sec/flush_sec/ema_alpha`
+  （config.toml 有注释）。`match_corr` 降到 0.7 会拆得更细（视角微调也算新场景）。
+- **已知边界**：纯平画面（无结构）相关性恒为 0，会被当成不同场景；一天内的昼夜
+  切换靠归一化抑制，极端红外夜景若被误拆，把 `match_corr` 略降即可；场景边界精度
+  ± 一个窗口（10s）。
+
+## 场景聚类实现要点（踩坑）
+
+- 相关性用「各自零均值再求皮尔逊」等价于 NCC，照明整体变亮/变暗不改变相关值；
+  但纯平块（方差≈0）无结构信息，直接判 0。
+- `SceneWatcher` 换场景需连续 2 窗 miss（抗单窗噪声），同时记录第一个 miss 窗的
+  起点用于回溯，保证 A/B 段之间无时间空档。
+- 实时模式每 flush_sec（默认 30 分钟）落地一段续段，重建阶段相邻同场景段按相关性
+  自动合并，因此实时与存量两条路径共享同一份数据模型。
 
 ## 编译
 
@@ -60,9 +122,11 @@ $EXE --folder-once  --dir "D:/camera" --out out
 $EXE --folder-watch --dir "D:/camera" --out out
 
 # 4) 其它
-$EXE --selftest                 # 34 项纯逻辑断言，不需要 ffmpeg
+$EXE --selftest                 # 39 项纯逻辑断言，不需要 ffmpeg
 $EXE --folder-once --dir ... --dry-run    # 只列候选文件
 $EXE --folder-once --dir ... --force      # 重跑已处理文件（先撤旧事件，不重复）
+$EXE --folder-once --dir ... --jobs 8     # 手动指定并行 worker 数（默认自动=核数一半，上限 8）
+$EXE --folder-once --dir ... --fast-scan  # 只解关键帧：粗扫快 5~6 倍，事件边界 ±1 个 GOP
 
 # 5) 直推 Home Assistant（内置 WinHTTP，无需 Python / ha_bridge.py）
 $EXE --source x.mp4 --out out --ha-url "http://<HA>:8123/api/webhook/<ID>" --ha-device livingroom --ha-push
@@ -71,9 +135,11 @@ $EXE --source x.mp4 --out out --ha-url "..." --ha-dry-run   # 只打印 payload�
 # 6) 周报 + 事件片段抽取（ffmpeg 流拷贝，失败自动转重编码）
 $EXE --out out --report-week 7        # 生成 reports/week_7.html（可独立运行）
 $EXE --out out --extract-clips        # 把每个带源文件的事件切成 clips/<日期>_<时间>.mp4（可独立运行）
+$EXE --out out --report-scenes        # 独立重建场景时间线 -> reports/scenes.html（可独立运行）
 ```
 
 常用覆盖参数：`--config`、`--fps`、`--width`、`--ffmpeg <path>`、`--out`。
+控制台模式加 `XC_NO_BROWSER=1` 可跳过自动开浏览器（开机自启 / 无头场景用）。
 数据写在 `--out` 指定的目录下（`data/events/*.jsonl`、`data/folderwatch/processed.json`、
 `reports/report_<日期>.html`、`reports/index_<日期>.md`），**不会写进 Python 版的数据目录**。
 
@@ -125,9 +191,10 @@ C++ 版刻意只覆盖「运动级别」分析——这也是原项目 `requirem
 
 ## 验证记录（2026-11-11）
 
-- `cmake --build` 一次通过；`--selftest` **34/34 通过**（时间解析、JSON、3×3 区域、
-  事件状态机、亮度抑制、全局运动抑制、落盘/撤旧/日报/去重 + 新增：HA payload 字段、
-  URL 解析 http/https/异常、周报与片段抽取命令的命令行守卫）。
+- `cmake --build` 一次通过；`--selftest` **51/51 通过**（时间解析、JSON、3×3 区域、
+  事件状态机、亮度抑制、全局运动抑制、落盘/撤旧/日报/去重、HA payload 字段、
+  URL 解析、命令守卫、clamp_jobs、ROI 掩码两路 + 2026-11-12 场景聚类：
+  相关性性质、A→B 分段与回溯、不回头链式重建、瞬态合并、分段 JSON 往返、字母进位）。
 - 真实录像端到端：`--source` 出事件 → `--report-week 7` 独立生成 `week_7.html` →
   `--extract-clips` 独立把事件切成 `clips/<日期>_<时间>.mp4`（ffmpeg 流拷贝成功）。
 - `--ha-url` + `--ha-push` 走 WinHTTP 直推，与 `xiaomi_camera` 的 `motion_event` webhook
@@ -143,8 +210,23 @@ C++ 版刻意只覆盖「运动级别」分析——这也是原项目 `requirem
   `reconnect_delay_sec` 正常重连。**未做真实摄像头长流压测**——本机两种自建循环 RTSP
   测试源都没稳定起来（go2rtc 不接受 `-stream_loop` 写法、ffmpeg `-rtsp_flags listen`
   端口未监听），这一项留待接真实摄像头时验证。
+- 2026-11-12 性能与并行：jobs=1 与 jobs=4 对 4×60s 1080p 素材输出**逐字节一致**；
+  去重/`--force` 撤旧在并行下正常；控制台 `POST /api/analyze/folder` 并行跑通
+  （自动 jobs=4，任务日志与报表齐全）；fast-scan 同素材 568× 实时（见上表）；
+  PowerShell 与 Git Bash 双环境运行正常（静态链接后无 DLL 依赖）。
+- 2026-11-12 场景聚类端到端：合成「彩条 40s → RGB 测试图 40s」单文件分析，
+  两段切换点精确落在 40s、无空档，指纹结构差异明显；4 文件（2 摆放 × 2 文件）
+  乱序并行 `--folder-once` 后重建为 **2 个场景 / 4 个分段**，与处理顺序无关；
+  日报/回看索引事件行正确标注场景字母；控制台 `GET /api/scenes` 返回时间线。
 
 ## 实现中踩到并修掉的坑
+
+0. **MinGW 动态链接 + PATH 旧运行时 DLL = exe 秒退（exit 127、零输出）**：
+   Strawberry g++ 13.2 编出的 exe 找 `libstdc++-6.dll` 时，PATH 上更靠前的
+   `Git\mingw64\bin` 里那份旧版先被加载 → `STATUS_ENTRYPOINT_NOT_FOUND` (0xC0000139)。
+   修复：`-static -static-libgcc -static-libstdc++` 静态链接（CMakeLists 已配），
+   顺带把 exe 变成真正的单文件。诊断手法：PowerShell 直接调用拿
+   `$LASTEXITCODE`（-1073741511）比 bash 的 127 有信息量得多。
 
 1. **Windows `_popen` 的 cmd.exe 引号规则**：命令以 `"ffmpeg"` 开头会被 cmd 当成
    「带引号的程序名」，整条解析错乱（报 `'ffmpeg" -hide_banner ...' is not recognized`）。

@@ -36,7 +36,15 @@ struct AppOptions {
     bool extract_clips = false;
     bool console = false;       // 启动 Web 控制台
     int console_port = 0;       // 控制台端口（0=自动从 7788 起）
+    int jobs = 0;               // 存量目录并行 worker 数（0=自动：核数一半，上限 8）
+    bool fast_scan = false;     // 关键帧快扫（-skip_frame nokey）：粗扫提速，事件边界 ±一个 GOP
+    bool report_scenes = false; // 独立重建场景时间线并写 reports/scenes.html
 };
+
+class SceneStore;  // scene.h（时序场景聚类，见 scene.h）
+
+// 把用户请求的并行数收敛到安全范围（>=1，<=16）；0 或负数表示自动。
+int clamp_jobs(int requested);
 
 // 分析一路源（文件或 RTSP），返回产生的事件数。
 //   on_event  : 每产出一个事件时回调（控制台用它计数/推送），可为空。
@@ -46,13 +54,16 @@ int analyze_stream(const AppOptions& a, EventStore& store, const std::string& in
                    double start_epoch, bool realtime, double fps, int width,
                    std::vector<std::string>& touched_days,
                    std::function<void(const MotionEvent&)> on_event = {},
-                   std::atomic<bool>* stop = nullptr);
+                   std::atomic<bool>* stop = nullptr,
+                   double* video_sec_out = nullptr,  // 非空时回传处理过的录像秒数
+                   SceneStore* scenes = nullptr);    // 非空且 [scene] enabled 时做场景分段
 
 // 扫一遍存量目录并分析。返回处理的文件数。
 //   width: 分析宽度（与 analyze_stream 一致）。
 //   log  : 进度回调（控制台用它转发到任务日志）。
 int analyze_folder(const AppOptions& a, EventStore& store, const std::string& dir,
                    bool force, int width, std::vector<std::string>& touched,
-                   std::function<void(const std::string&)> log = {});
+                   std::function<void(const std::string&)> log = {},
+                   SceneStore* scenes = nullptr);
 
 }  // namespace xc

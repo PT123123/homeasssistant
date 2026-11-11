@@ -29,6 +29,18 @@ global_motion_ratio = 0.55 # 全画面变化 >= 此比例视为云台转动/切�
 [report]
 merge_gap_sec = 90
 
+# ---- 时序场景聚类（识别摄像头摆放阶段）----
+# 摄像头大多静止、位置几年一换（中途可能调视角）；每个 10s 窗口压成 8x8 灰度指纹，
+# 与当前场景做零均值相关比较。只与当前场景比、不回头（A 跳 B 后不会并回 A）；
+# < flicker_sec 的扰动段（遮挡/转向过渡）自动并入前段。结果见 reports/scenes.html。
+[scene]
+enabled = true
+window_sec = 10      # 每个指纹窗口的源时长（秒）
+match_corr = 0.82    # 与当前场景相关性 >= 此值 = 同一场景（降到 0.7 更容易拆分）
+flicker_sec = 30     # 短于此的分段视为过渡/遮挡
+flush_sec = 1800     # 实时模式分段最长落地间隔（重建时相邻同场景段自动合并）
+ema_alpha = 0.25     # 场景代表指纹的缓动系数（吸收季节/光照缓变）
+
 # ---- Home Assistant 上报（可选，零运行时依赖）----
 # 启用后，每个事件收尾时直接用 WinHTTP POST 到 HA 的 webhook，不再需要 ha_bridge.py。
 # 拿到地址：HA → 集成 → xiaomi_camera → 配置 → webhook 地址（形如 http://<HA>:8123/api/webhook/<ID>）。
@@ -51,6 +63,8 @@ min_file_mb = 0.2
 sample_fps = 1.0
 auto_report = true
 write_index = true
+jobs = 0                       # 并行 worker 数；0 = 自动（核数一半，上限 8），硬上限 16
+fast_scan = false              # true = 只解关键帧粗扫（快 5~6 倍，事件边界 ±1 个 GOP）
 
 # ---- 控制台的设备控制连接（仪表盘用；填一次就记住）----
 # base 留空 = 启动时自动扫局域网发现 Home Assistant（不写死 IP），

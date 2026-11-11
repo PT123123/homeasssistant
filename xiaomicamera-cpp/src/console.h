@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "analysis.h"
+#include "scene.h"
 #include "webserver.h"
 
 namespace xc {
@@ -38,6 +39,7 @@ struct HaControl {
 struct ConsoleContext {
     AppOptions a;
     EventStore* store = nullptr;
+    SceneStore* scene_store = nullptr;   // 时序场景分段（scene.h），可空
     HaControl ha;
     bool auto_discover = true;   // base 为空时启动自动扫局域网找 HA
     bool discovered = false;     // 本次运行是否通过发现拿到了 base

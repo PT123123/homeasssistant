@@ -259,7 +259,7 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
                                    touched, [&](const MotionEvent&) {
                 Job* j = find_job(ctx, id);
                 if (j) { std::lock_guard<std::mutex> lk(ctx.mtx); j->events++; }
-            }, nullptr);
+            }, nullptr, nullptr, ctx.scene_store);
             (void)n;
             Job* fin = find_job(ctx, id);
             if (fin) { std::lock_guard<std::mutex> lk(ctx.mtx); fin->status = "done";
@@ -299,7 +299,7 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
                 Job* j = find_job(ctx, id);
                 if (j) { std::lock_guard<std::mutex> lk(ctx.mtx); j->log.push_back(line);
                         if (j->log.size() > 200) j->log.erase(j->log.begin()); }
-            });
+            }, ctx.scene_store);
             (void)n;
             Job* fin = find_job(ctx, id);
             if (fin) { std::lock_guard<std::mutex> lk(ctx.mtx); fin->status = "done";
@@ -337,7 +337,7 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
                                fps > 0 ? fps : cfg_fps(ctx.a), width > 0 ? width : cfg_width(ctx.a),
                                touched, [&](const MotionEvent&) {
                     ctx.realtime_events++;
-                }, &ctx.realtime_stop);
+                }, &ctx.realtime_stop, nullptr, ctx.scene_store);
                 if (ctx.realtime_stop.load()) break;
                 for (int i = 0; i < static_cast<int>(delay * 10) && !ctx.realtime_stop.load(); ++i)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -374,6 +374,30 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
             }
         }
         Json out; out.kind = Json::Kind::Obj; out.obj["jobs"] = arr;
+        return WebServer::json(json_stringify(out, -1));
+    });
+
+    // 场景时间线（时序聚类结果，见 scene.h）
+    s.route("/api/scenes", [&ctx](const HttpRequest&) -> HttpResponse {
+        SceneOptions opt = make_scene_options(ctx.a.cfg);
+        SceneTimeline tl = load_scene_timeline(ctx.a.out_dir, opt);
+        Json arr; arr.kind = Json::Kind::Arr;
+        for (const SceneGroup& g : tl.groups) {
+            Json jo; jo.kind = Json::Kind::Obj;
+            jo.obj["label"] = jstr(g.label);
+            jo.obj["start"] = jstr(fmt_iso(g.start));
+            jo.obj["end"] = jstr(fmt_iso(g.end));
+            jo.obj["duration_sec"] = jnum(g.end - g.start);
+            jo.obj["segments"] = jnum(static_cast<double>(g.member_idx.size()));
+            std::map<std::string, int> files;
+            for (size_t idx : g.member_idx)
+                if (!tl.segs[idx].source.empty()) files[tl.segs[idx].source]++;
+            jo.obj["files"] = jnum(static_cast<double>(files.size()));
+            arr.arr.push_back(jo);
+        }
+        Json out; out.kind = Json::Kind::Obj;
+        out.obj["scenes"] = arr;
+        out.obj["count"] = jnum(static_cast<double>(tl.groups.size()));
         return WebServer::json(json_stringify(out, -1));
     });
 

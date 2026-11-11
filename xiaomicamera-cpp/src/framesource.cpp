@@ -41,6 +41,9 @@ bool FrameSource::open(const Options& opt) {
 
     std::ostringstream cmd;
     cmd << quote_arg(opt_.ffmpeg) << " -hide_banner -loglevel error -nostdin ";
+    // 只解 I 帧：解码量降到 1/N GOP，批量粗扫可快一个数量级。
+    // 必须放在 -i 之前（输入级选项）；实时流不用（要保持低延迟）。
+    if (opt_.keyframes_only && !is_rtsp) cmd << "-skip_frame nokey ";
     if (is_rtsp) cmd << "-rtsp_transport tcp ";
     cmd << "-i " << quote_arg(opt_.input) << " ";
     cmd << "-vf " << quote_arg("fps=" + std::to_string(opt_.fps) +
@@ -60,6 +63,9 @@ bool FrameSource::open(const Options& opt) {
 
     pipe_ = XC_POPEN(full.c_str(), "rb");
     if (!pipe_) return false;
+    // 一帧只有 W*H 字节（160x90 ≈ 14 KB），FILE* 默认 4~8 KB 缓冲会频繁陷入读系统调用；
+    // 给 1 MB 缓冲让解码进程整块吐帧，减少 Windows 管道往返。
+    std::setvbuf(pipe_, nullptr, _IOFBF, 1 << 20);
     buf_.assign(static_cast<size_t>(opt_.width) * opt_.height, 0);
     return true;
 }
