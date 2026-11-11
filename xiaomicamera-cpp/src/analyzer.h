@@ -35,6 +35,7 @@ struct AnalyzerOptions {
     double global_motion_ratio = 0.55;
     int diff_threshold = 18;
     double bright_jump = 25.0;
+    int centroid_every = 4;   // 每隔 N 个采样记录一次质心轨迹点（精细档 2）
     std::vector<std::array<double, 4>> include_roi;
     std::vector<std::array<double, 4>> exclude_roi;
 };

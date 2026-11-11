@@ -220,7 +220,7 @@ void EventStore::write_report(const std::string& day) {
         h << "<div class=\"empty\">这一天没有记录到运动事件。</div>";
     } else {
         h << "<table><tr><th>开始</th><th>结束</th><th>时长</th><th>区域</th>"
-             "<th>场景</th><th>峰值</th><th>帧数</th><th>来源</th></tr>";
+             "<th>场景</th><th>峰值</th><th>均动</th><th>帧数</th><th>来源</th></tr>";
         for (const Json& e : events) {
             auto gs = [&](const char* k) -> std::string {
                 const Json* p = e.get(k);
@@ -238,6 +238,7 @@ void EventStore::write_report(const std::string& day) {
               << "</td><td>" << fmt_clock(gn("duration_sec")) << "</td>"
               << "<td class=\"tag\">" << gs("zone") << "</td>"
               << "<td>" << (sc.empty() ? "—" : sc) << "</td><td>" << num(gn("peak_motion"), 3)
+              << "</td><td>" << num(gn("mean_motion"), 3)
               << "</td><td>" << num0(gn("samples")) << "</td><td>" << src << "</td></tr>";
         }
         h << "</table>";

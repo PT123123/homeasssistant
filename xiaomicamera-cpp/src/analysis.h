@@ -39,7 +39,23 @@ struct AppOptions {
     int jobs = 0;               // 存量目录并行 worker 数（0=自动：核数一半，上限 8）
     bool fast_scan = false;     // 关键帧快扫（-skip_frame nokey）：粗扫提速，事件边界 ±一个 GOP
     bool report_scenes = false; // 独立重建场景时间线并写 reports/scenes.html
+
+    // CLI 显式覆盖标记：档位不得覆盖用户手填的值
+    bool fps_explicit = false;
+    bool width_explicit = false;
+    bool fast_scan_explicit = false;
+    std::string preset = "balanced";  // fast | balanced | fine
 };
+
+// ---- 分析档位：性能 ↔ 信息量的三档权衡 ----
+//   fast     极速：强制关键帧快扫、1fps、160px、场景窗口 20s —— 整盘粗扫最快
+//   balanced 均衡：按 config.toml 当前值跑（默认档）
+//   fine     精细：关快扫、2fps、320px、场景窗口 5s/阈值 0.78、质心加倍 —— 边界更细
+// normalize：trim/小写，非法名回落 "balanced"。
+std::string normalize_preset(const std::string& name);
+// 按档位改写 a（尊重 CLI 显式覆盖；会改写 a.cfg 里 folder/scene/motion 的原始键，
+// 使 make_*_options 自然生效）。name 为空表示不改。
+void apply_preset(AppOptions& a, const std::string& name);
 
 class SceneStore;  // scene.h（时序场景聚类，见 scene.h）
 

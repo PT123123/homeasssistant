@@ -228,6 +228,14 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
         return WebServer::json("{\"error\":\"no week report\"}", 404);
     });
 
+    // 场景时间线完整报告 HTML
+    s.route("/api/scene-report", [&ctx](const HttpRequest&) -> HttpResponse {
+        std::string p = join_path(ctx.store->reports_dir(), "scenes.html");
+        std::string html;
+        if (read_text(p, html)) return WebServer::html(html);
+        return WebServer::json("{\"error\":\"no scene report\"}", 404);
+    });
+
     // ---- 分析任务 ----
     auto next_id = [&ctx](const std::string& kind) {
         int seq = ctx.job_seq.fetch_add(1) + 1;
@@ -241,8 +249,9 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
             return WebServer::json("{\"error\":\"missing input\"}", 400);
         std::string input = in->as_string();
         bool rtsp = starts_with(lower(input), "rtsp://");
-        double fps = body.get("fps") ? body.get("fps")->as_num() : 0;
-        int width = body.get("width") ? static_cast<int>(body.get("width")->as_num()) : 0;
+        double fps = body.get("fps") ? body.get("fps")->as_num(0) : 0;
+        int width = body.get("width") ? static_cast<int>(body.get("width")->as_num(0)) : 0;
+        std::string preset = body.get("preset") ? body.get("preset")->as_string() : "";
         std::string id = next_id("source");
         {
             std::lock_guard<std::mutex> lk(ctx.mtx);
@@ -250,12 +259,14 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
             j.started = now_epoch();
             ctx.jobs[id] = j;
         }
-        std::thread([&ctx, id, input, rtsp, fps, width]() {
+        std::thread([&ctx, id, input, rtsp, fps, width, preset]() {
             Job* j = find_job(ctx, id);
             if (j) j->status = "running";
             std::vector<std::string> touched;
-            int n = analyze_stream(ctx.a, *ctx.store, input, now_epoch(), rtsp,
-                                   fps > 0 ? fps : cfg_fps(ctx.a), width > 0 ? width : cfg_width(ctx.a),
+            AppOptions ja = ctx.a;
+            apply_preset(ja, preset);
+            int n = analyze_stream(ja, *ctx.store, input, now_epoch(), rtsp,
+                                   fps > 0 ? fps : cfg_fps(ja), width > 0 ? width : cfg_width(ja),
                                    touched, [&](const MotionEvent&) {
                 Job* j = find_job(ctx, id);
                 if (j) { std::lock_guard<std::mutex> lk(ctx.mtx); j->events++; }
@@ -275,6 +286,7 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
             return WebServer::json("{\"error\":\"missing dir\"}", 400);
         std::string dir = d->as_string();
         bool force = body.get("force") ? body.get("force")->b : false;
+        std::string preset = body.get("preset") ? body.get("preset")->as_string() : "";
         // 同一时刻只跑一个存量任务，避免对 store 的并发写
         {
             std::lock_guard<std::mutex> lk(ctx.mtx);
@@ -289,12 +301,14 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
             Job j; j.id = id; j.kind = "folder"; j.input = dir; j.status = "queued";
             j.started = now_epoch(); ctx.jobs[id] = j;
         }
-        std::thread([&ctx, id, dir, force]() {
+        std::thread([&ctx, id, dir, force, preset]() {
             Job* j = find_job(ctx, id);
             if (j) j->status = "running";
             std::vector<std::string> touched;
-            int w = cfg_width(ctx.a);
-            int n = analyze_folder(ctx.a, *ctx.store, dir, force, w, touched,
+            AppOptions ja = ctx.a;
+            apply_preset(ja, preset);
+            int w = cfg_width(ja);
+            int n = analyze_folder(ja, *ctx.store, dir, force, w, touched,
                                    [&](const std::string& line) {
                 Job* j = find_job(ctx, id);
                 if (j) { std::lock_guard<std::mutex> lk(ctx.mtx); j->log.push_back(line);
@@ -315,8 +329,9 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
         if (!u || u->as_string().empty())
             return WebServer::json("{\"error\":\"missing url\"}", 400);
         std::string url = u->as_string();
-        double fps = body.get("fps") ? body.get("fps")->as_num() : 0;
-        int width = body.get("width") ? static_cast<int>(body.get("width")->as_num()) : 0;
+        double fps = body.get("fps") ? body.get("fps")->as_num(0) : 0;
+        int width = body.get("width") ? static_cast<int>(body.get("width")->as_num(0)) : 0;
+        std::string preset = body.get("preset") ? body.get("preset")->as_string() : "";
         // 先停掉旧的
         ctx.realtime_stop.store(true);
         if (ctx.realtime_thread.joinable()) ctx.realtime_thread.join();
@@ -329,12 +344,14 @@ void register_console_routes(WebServer& s, ConsoleContext& ctx) {
             Job j; j.id = id; j.kind = "realtime"; j.input = url; j.status = "running";
             j.started = now_epoch(); ctx.jobs[id] = j;
         }
-        ctx.realtime_thread = std::thread([&ctx, url, fps, width, id]() {
+        ctx.realtime_thread = std::thread([&ctx, url, fps, width, id, preset]() {
             double delay = ctx.a.cfg.num("capture", "reconnect_delay_sec", 5);
             while (!ctx.realtime_stop.load()) {
                 std::vector<std::string> touched;
-                analyze_stream(ctx.a, *ctx.store, url, now_epoch(), true,
-                               fps > 0 ? fps : cfg_fps(ctx.a), width > 0 ? width : cfg_width(ctx.a),
+                AppOptions ja = ctx.a;
+                apply_preset(ja, preset);
+                analyze_stream(ja, *ctx.store, url, now_epoch(), true,
+                               fps > 0 ? fps : cfg_fps(ja), width > 0 ? width : cfg_width(ja),
                                touched, [&](const MotionEvent&) {
                     ctx.realtime_events++;
                 }, &ctx.realtime_stop, nullptr, ctx.scene_store);

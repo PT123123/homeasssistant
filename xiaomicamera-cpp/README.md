@@ -138,8 +138,25 @@ $EXE --out out --extract-clips        # 把每个带源文件的事件切成 cli
 $EXE --out out --report-scenes        # 独立重建场景时间线 -> reports/scenes.html（可独立运行）
 ```
 
-常用覆盖参数：`--config`、`--fps`、`--width`、`--ffmpeg <path>`、`--out`。
-控制台模式加 `XC_NO_BROWSER=1` 可跳过自动开浏览器（开机自启 / 无头场景用）。
+常用覆盖参数：`--config`、`--fps`、`--width`、`--ffmpeg <path>`、`--out`、
+`--preset fast|balanced|fine`。控制台模式加 `XC_NO_BROWSER=1` 可跳过自动开浏览器
+（开机自启 / 无头场景用）。
+
+## 分析档位：性能 ↔ 信息量的三档权衡（2026-11-12）
+
+| 档位 | 取帧 | 分析宽度 | 场景窗口 | 适合 | 22 核实测（12×60s 1080p） |
+|---|---|---|---|---|---|
+| **fast 极速** | 关键帧快扫 + 1fps | 160px | 20s | 整盘粗扫、建索引 | **622× 实时**（720s 素材 1.0s） |
+| **balanced 均衡** | 1fps（config 值） | 160px | 10s | 日常默认 | 119× 实时 |
+| **fine 精细** | 2fps | 320px | 5s / 阈值 0.78 / 质心加倍 | 边界最细、信息最全 | 114× 实时，**采样密度 ×2** |
+
+- CLI `--preset <p>` > config.toml `[preset] name` > 默认 balanced；`--fps/--width/--fast-scan`
+  显式给过的值永远优先于档位。
+- 控制台「摄像头」页两处档位选择器（实时 / 存量），按任务即时生效，不改全局配置。
+- 本机实测 fine 只比 balanced 慢 ~5%（瓶颈在 ffmpeg 全帧解码），**几乎免费换来双倍
+  采样密度**；fast 跳过非关键帧解码所以快 6 倍，但事件/场景边界 ±1 个 GOP。
+- fine 档的事件质心轨迹点加倍（`[motion] centroid_every=2`）；三档共用同一套
+  事件 JSONL / 场景分段 / 报表产物，档位只影响精度与速度，不改变数据格式。
 数据写在 `--out` 指定的目录下（`data/events/*.jsonl`、`data/folderwatch/processed.json`、
 `reports/report_<日期>.html`、`reports/index_<日期>.md`），**不会写进 Python 版的数据目录**。
 
@@ -191,10 +208,10 @@ C++ 版刻意只覆盖「运动级别」分析——这也是原项目 `requirem
 
 ## 验证记录（2026-11-11）
 
-- `cmake --build` 一次通过；`--selftest` **51/51 通过**（时间解析、JSON、3×3 区域、
+- `cmake --build` 一次通过；`--selftest` **55/55 通过**（时间解析、JSON、3×3 区域、
   事件状态机、亮度抑制、全局运动抑制、落盘/撤旧/日报/去重、HA payload 字段、
-  URL 解析、命令守卫、clamp_jobs、ROI 掩码两路 + 2026-11-12 场景聚类：
-  相关性性质、A→B 分段与回溯、不回头链式重建、瞬态合并、分段 JSON 往返、字母进位）。
+  URL 解析、命令守卫、clamp_jobs、ROI 掩码两路、场景聚类五组、档位归一化与
+  显式覆盖优先级）。
 - 真实录像端到端：`--source` 出事件 → `--report-week 7` 独立生成 `week_7.html` →
   `--extract-clips` 独立把事件切成 `clips/<日期>_<时间>.mp4`（ffmpeg 流拷贝成功）。
 - `--ha-url` + `--ha-push` 走 WinHTTP 直推，与 `xiaomi_camera` 的 `motion_event` webhook
@@ -218,6 +235,13 @@ C++ 版刻意只覆盖「运动级别」分析——这也是原项目 `requirem
   两段切换点精确落在 40s、无空档，指纹结构差异明显；4 文件（2 摆放 × 2 文件）
   乱序并行 `--folder-once` 后重建为 **2 个场景 / 4 个分段**，与处理顺序无关；
   日报/回看索引事件行正确标注场景字母；控制台 `GET /api/scenes` 返回时间线。
+- 2026-11-12 对抗测试（更难）：同场景昼夜亮度版与 16px 平移版**正确并入同一场景**；
+  三摆放跨月 6 文件乱序并行 → 3 场景；15s 黑屏遮挡不拆假场景；`--force` 重跑
+  无重复分段。期间抓出并修复 `build_scenes` 悬垂指针（members 裸指针 → 下标 +
+  SceneTimeline，曾导致 --report-scenes 偶发 abort 0xC0000409）。
+- 2026-11-12 档位三档端到端：fast 622×（关键帧快扫）· balanced 119× ·
+  fine 114× 但同事件 samples 58→117（采样密度翻倍）；控制台翻新（档位选择器 +
+  摆放阶段时间线 Tab）浏览器截图验收通过。
 
 ## 实现中踩到并修掉的坑
 

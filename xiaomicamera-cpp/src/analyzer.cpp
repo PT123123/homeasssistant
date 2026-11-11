@@ -176,7 +176,8 @@ bool Analyzer::push(const Frame& f, MotionEvent& closed) {
             ev_.peak = std::max(ev_.peak, r.ratio);
             ev_.end = f.epoch;
             if (!r.zone.empty()) ev_.zones[r.zone] += 1;
-            if (r.has_centroid && ev_.samples % 4 == 0 && ev_.centroids.size() < 16)
+            if (r.has_centroid && ev_.samples % std::max(1, opt_.centroid_every) == 0 &&
+                ev_.centroids.size() < 16)
                 ev_.centroids.push_back({f.epoch - ev_.start, r.cx, r.cy});
         }
     } else {

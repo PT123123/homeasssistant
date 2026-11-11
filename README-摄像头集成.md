@@ -54,7 +54,7 @@ HA 集成只认统一后的 `motion_event`，不知道事件来自哪一端；�
 | `config.toml` / `requirements.txt` / `go2rtc.yaml.example` / `tools/go2rtc.exe` / `models/` / `bench/` / `reports/` / `selftest*.py` / `tests/` | **`_archive/xiaomicamera-pc-20261111/`** | 电脑版配置、Windows 二进制、权重、基准、历史日报与 28 项单测，已归档 |
 | `README.md`、算法与部署文档 | `_archive/xiaomicamera-pc-20261111/docs/` | 电脑版文档，已归档 |
 | `ha_bridge.py`（已归档） | `_archive/xiaomicamera-pc-20261111/ha_bridge.py` | 曾是电脑版 → HA 的可选桥接（8 项离线单测）；现 C++ 已内置 WinHTTP 直推，桥接不再需要 |
-| 电脑版 C++ 重写（主实现） | **`xiaomicamera-cpp/`** | CMake + C++17 单 exe（~3.9 MB，C++ 运行时静态链接、无 DLL 依赖），ffmpeg 取帧 + 纯 C++ 分析；事件格式与 Python 版兼容；**51 项内置自检**；内置 HA 直推（异步）/ 周报 / 片段抽取；存量目录**多文件并行扫描（--jobs）+ 关键帧快扫（--fast-scan，与并行组合 795× 实时）**；**时序场景聚类（识别摄像头摆放阶段，reports/scenes.html）**；无需 Python 运行时 |
+| 电脑版 C++ 重写（主实现） | **`xiaomicamera-cpp/`** | CMake + C++17 单 exe（~3.9 MB，C++ 运行时静态链接、无 DLL 依赖），ffmpeg 取帧 + 纯 C++ 分析；事件格式与 Python 版兼容；**55 项内置自检**；内置 HA 直推（异步）/ 周报 / 片段抽取；**三档分析档位（fast 622× / balanced 119× / fine 信息量×2）**；存量目录**多文件并行扫描（--jobs）+ 关键帧快扫**；**时序场景聚类（识别摄像头摆放阶段，reports/scenes.html + 控制台时间线 Tab）**；无需 Python 运行时 |
 | `phone_bundle/`（Termux 部署）、`android/` 构建产物、`data/`、`phone_screen*.png` | `_archive/xiaomicamera-full-backup-20261111/` | 完整备份 740 文件 / 489 MB；手机版源码另已并入 App |
 
 ## 端口与凭据边界

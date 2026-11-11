@@ -1,5 +1,6 @@
 // 控制台仪表盘页面（单页 HTML/JS，深色主题）。作为字符串嵌入，运行时由 WebServer 提供。
 // 仅依赖浏览器本身，无任何前端框架/构建步骤。
+// 2026-11-12 翻新：分析档位选择器（极速/均衡/精细）、摆放阶段时间线 Tab、视觉全面升级。
 #include "dashboard.h"
 
 namespace xc {
@@ -11,75 +12,145 @@ const char* DASHBOARD_HTML = R"XIAOCAM(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>小米摄像头控制台</title>
 <style>
-  :root{ --bg:#0e1512; --panel:#16201b; --panel2:#1d2a23; --line:#2a3a31;
-         --txt:#e6f0ea; --dim:#8aa195; --accent:#22c55e; --accent2:#34d399;
-         --warn:#f59e0b; --bad:#ef4444; --chip:#22302a; }
+  :root{
+    --bg:#0a100e; --panel:#111915; --panel2:#17211d; --panel3:#1d2a24; --line:#233629;
+    --line2:#2f4a3a; --txt:#e9f3ed; --dim:#8ba79a; --faint:#5c7268;
+    --accent:#22c55e; --accent2:#4ade80; --blue:#38bdf8; --violet:#a78bfa;
+    --warn:#f59e0b; --bad:#ef4444; --chip:#1b2822;
+  }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
-  header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}
-  header h1{font-size:16px;margin:0;font-weight:600}
-  .pill{padding:3px 10px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--dim)}
-  .pill.ok{color:#062;background:#163}
-  .pill.bad{color:#fecaca;background:#3a1d1d}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:var(--panel3);border-radius:6px}
+  ::-webkit-scrollbar-thumb:hover{background:var(--line2)}
+  body{margin:0;background:
+      radial-gradient(1200px 600px at 80% -10%, #14231c66, transparent),
+      radial-gradient(900px 500px at -10% 110%, #12251f55, transparent),
+      var(--bg);
+    color:var(--txt);font:14px/1.55 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
+  header{display:flex;align-items:center;gap:12px;padding:12px 20px;
+    background:#0d1512cc;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10;
+    backdrop-filter:blur(10px)}
+  .brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;letter-spacing:.3px}
+  .brand .dot{width:26px;height:26px;border-radius:9px;flex:none;
+    background:conic-gradient(from 210deg,#22c55e,#38bdf8,#a78bfa,#22c55e);
+    box-shadow:0 0 14px #22c55e55}
+  .pill{padding:3px 11px;border-radius:999px;font-size:12px;background:var(--chip);color:var(--dim);border:1px solid var(--line)}
+  .pill.ok{color:#7fffb0;background:#123326;border-color:#1f5c3d}
+  .pill.bad{color:#fecaca;background:#331b1b;border-color:#5c2b2b}
+  .pill.info{color:#bae6fd;background:#12293a;border-color:#1f4a66}
   .spacer{flex:1}
-  nav{display:flex;gap:6px;padding:8px 16px;background:var(--panel2);border-bottom:1px solid var(--line);flex-wrap:wrap}
-  nav button{background:transparent;border:1px solid var(--line);color:var(--dim);padding:6px 14px;border-radius:8px;cursor:pointer;font-size:14px}
-  nav button.active{background:var(--accent);color:#04130b;border-color:var(--accent);font-weight:600}
-  main{padding:16px;max-width:1100px;margin:0 auto}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
-  .card h2{font-size:14px;margin:0 0 10px;color:var(--accent2)}
+  nav{display:flex;gap:4px;padding:10px 20px 0;max-width:1160px;margin:0 auto;flex-wrap:wrap}
+  nav button{background:transparent;border:1px solid transparent;color:var(--dim);padding:8px 16px;
+    border-radius:10px 10px 0 0;cursor:pointer;font-size:14px;transition:.15s}
+  nav button:hover{color:var(--txt);background:var(--panel)}
+  nav button.active{background:var(--panel);color:var(--accent2);border-color:var(--line);font-weight:600;
+    border-bottom-color:var(--panel)}
+  main{padding:16px 20px 40px;max-width:1160px;margin:0 auto}
+  section[hidden]{display:none}
+  .card{background:linear-gradient(180deg,var(--panel),#101813);border:1px solid var(--line);
+    border-radius:14px;padding:16px;margin:14px 0;transition:border-color .15s}
+  .card:hover{border-color:var(--line2)}
+  .card h2{font-size:14px;margin:0 0 12px;color:var(--txt);display:flex;align-items:center;gap:8px}
+  .card h2::before{content:"";width:3px;height:14px;border-radius:2px;background:linear-gradient(var(--accent),var(--blue))}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
-  input[type=text],input[type=number],textarea,select{background:var(--panel2);border:1px solid var(--line);color:var(--txt);padding:8px 10px;border-radius:8px;font:inherit;flex:1;min-width:160px}
-  button.act{background:var(--accent);color:#04130b;border:none;padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:600}
-  button.act.sec{background:var(--panel2);color:var(--txt);border:1px solid var(--line)}
+  input[type=text],input[type=number],input[type=password],textarea,select{background:var(--panel2);
+    border:1px solid var(--line);color:var(--txt);padding:9px 11px;border-radius:9px;font:inherit;flex:1;min-width:160px;outline:none}
+  input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+  button.act{background:linear-gradient(135deg,#1eb45a,#16a34a);color:#04130b;border:none;
+    padding:9px 16px;border-radius:9px;cursor:pointer;font-weight:700;transition:.15s}
+  button.act:hover{filter:brightness(1.1)}
+  button.act.sec{background:var(--panel2);color:var(--txt);border:1px solid var(--line);font-weight:500}
   button.act:disabled{opacity:.5;cursor:default}
   label.chk{display:inline-flex;gap:6px;align-items:center;color:var(--dim)}
-  pre{background:#0a0f0d;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:240px;color:var(--dim);white-space:pre-wrap}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
-  .dev{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px}
+  pre{background:#0a0f0d;border:1px solid var(--line);border-radius:9px;padding:10px;overflow:auto;
+    max-height:240px;color:var(--dim);white-space:pre-wrap;font-size:12.5px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+  .dev{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:11px;transition:.15s}
+  .dev:hover{border-color:var(--line2)}
   .dev .name{font-weight:600;margin-bottom:4px}
   .dev .st{font-size:12px;color:var(--dim);margin-bottom:8px}
   .badge{display:inline-block;padding:1px 8px;border-radius:6px;font-size:12px;background:var(--chip);color:var(--dim)}
-  .badge.on{background:#163;color:#7fffb0}
-  .mini{font-size:12px;padding:5px 9px;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--txt);cursor:pointer;margin:2px}
-  .mini:hover{border-color:var(--accent)}
+  .badge.on{background:#123326;color:#7fffb0}
+  .mini{font-size:12px;padding:5px 10px;border-radius:7px;border:1px solid var(--line);
+    background:var(--panel3);color:var(--txt);cursor:pointer;margin:2px;transition:.15s}
+  .mini:hover{border-color:var(--accent);color:var(--accent2)}
   table{width:100%;border-collapse:collapse}
-  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);font-size:13px}
+  th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);font-size:13px}
   th{color:var(--dim);font-weight:500}
-  iframe{border:1px solid var(--line);border-radius:8px;width:100%;height:520px;background:#fff}
+  tr:last-child td{border-bottom:none}
+  iframe{border:1px solid var(--line);border-radius:9px;width:100%;height:540px;background:#fff}
   .logline{font-size:12px;color:var(--dim);padding:1px 0}
-  .tag{display:inline-block;background:var(--chip);border-radius:6px;padding:2px 8px;margin:2px;cursor:pointer;font-size:12px}
+  .tag{display:inline-block;background:var(--chip);border-radius:7px;padding:2px 9px;margin:2px;cursor:pointer;font-size:12px}
   .tag:hover{background:var(--accent);color:#04130b}
   .hint{color:var(--dim);font-size:12px;margin:4px 0 8px}
-  .ev{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
-  .ev .t{color:var(--accent2);white-space:nowrap}
+  .ev{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px;align-items:center}
+  .ev:last-child{border-bottom:none}
+  .ev .t{color:var(--accent2);white-space:nowrap;font-variant-numeric:tabular-nums}
   .ok{color:var(--accent2)} .bad{color:var(--bad)}
+  /* 统计卡片 */
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0 2px}
+  .stat{background:linear-gradient(180deg,var(--panel),#101813);border:1px solid var(--line);
+    border-radius:13px;padding:14px 16px}
+  .stat b{display:block;font-size:22px;font-weight:700;color:var(--accent2);font-variant-numeric:tabular-nums}
+  .stat span{font-size:12px;color:var(--dim)}
+  /* 档位选择器 */
+  .presets{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0 10px}
+  .pbtn{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:9px 12px;
+    cursor:pointer;text-align:left;color:var(--txt);font:inherit;transition:.15s}
+  .pbtn b{display:block;font-size:13px}
+  .pbtn span{font-size:11.5px;color:var(--dim)}
+  .pbtn:hover{border-color:var(--line2)}
+  .pbtn.active{border-color:var(--accent);background:#132a1e;box-shadow:0 0 0 1px var(--accent) inset}
+  .pbtn.active b{color:var(--accent2)}
+  /* 摆放时间线 */
+  .tlbar{display:flex;height:34px;border-radius:9px;overflow:hidden;border:1px solid var(--line);
+    background:var(--panel2);margin:8px 0 4px}
+  .tlseg{display:flex;align-items:center;justify-content:center;color:#04130b;font-weight:700;font-size:12px;
+    min-width:14px;white-space:nowrap;overflow:hidden;transition:filter .15s}
+  .tlseg:hover{filter:brightness(1.25)}
+  .tlaxis{display:flex;justify-content:space-between;color:var(--faint);font-size:11px;margin-bottom:10px}
+  .sbadge{display:inline-block;min-width:24px;text-align:center;border-radius:7px;padding:2px 9px;
+    color:#04130b;font-weight:700;font-size:12px}
+  a.act{display:inline-block;background:linear-gradient(135deg,#1eb45a,#16a34a);color:#04130b;border:none;
+    padding:9px 16px;border-radius:9px;cursor:pointer;font-weight:700;text-decoration:none}
 </style>
 </head>
 <body>
 <header>
-  <h1>小米摄像头控制台</h1>
+  <div class="brand"><div class="dot"></div>小米摄像头控制台</div>
   <span id="statusPill" class="pill">加载中…</span>
   <span id="haPill" class="pill">HA 未连接</span>
   <span class="spacer"></span>
-  <span class="pill" id="verPill"></span>
+  <span class="pill info" id="verPill"></span>
 </header>
 <nav>
-  <button data-tab="cam" class="active">摄像头</button>
-  <button data-tab="dev">设备</button>
-  <button data-tab="scene">场景</button>
-  <button data-tab="voice">语音</button>
-  <button data-tab="review">回看</button>
+  <button data-tab="cam" class="active">📹 摄像头</button>
+  <button data-tab="place">🗺 摆放阶段</button>
+  <button data-tab="dev">💡 设备</button>
+  <button data-tab="scene">🎬 HA 场景</button>
+  <button data-tab="voice">🎙 语音</button>
+  <button data-tab="review">🗓 回看</button>
 </nav>
 <main>
   <!-- 摄像头 -->
   <section id="tab-cam">
+    <div class="stats">
+      <div class="stat"><b id="stEvents">–</b><span>今日事件</span></div>
+      <div class="stat"><b id="stLast">–</b><span>最近活动</span></div>
+      <div class="stat"><b id="stScenes">–</b><span>摆放场景</span></div>
+      <div class="stat"><b id="stRealtime">–</b><span>实时采集</span></div>
+    </div>
     <div class="card">
       <h2>实时采集（RTSP / HTTP 流）</h2>
       <div class="row"><input type="text" id="rtspUrl" placeholder="rtsp://127.0.0.1:8554/cam 或 http://.../stream"></div>
+      <div class="presets" id="rtPreset">
+        <button data-p="fast" class="pbtn"><b>⚡ 极速</b><span>1fps · 关键帧粗扫</span></button>
+        <button data-p="balanced" class="pbtn active"><b>⚖ 均衡</b><span>默认参数</span></button>
+        <button data-p="fine" class="pbtn"><b>🔬 精细</b><span>320px · 细窗口</span></button>
+      </div>
       <div class="row">
-        <input type="number" id="rtspFps" placeholder="采样 fps（默认 2）" style="max-width:200px">
-        <input type="number" id="rtspW" placeholder="宽度（默认 160）" style="max-width:200px">
+        <input type="number" id="rtspFps" placeholder="采样 fps（留空按档位）" style="max-width:200px">
+        <input type="number" id="rtspW" placeholder="宽度（留空按档位）" style="max-width:200px">
         <button class="act" id="rtStart">开始</button>
         <button class="act sec" id="rtStop">停止</button>
         <span id="rtStatus" class="hint"></span>
@@ -87,8 +158,14 @@ const char* DASHBOARD_HTML = R"XIAOCAM(<!DOCTYPE html>
     </div>
     <div class="card">
       <h2>存量录像分析</h2>
-      <div class="hint">填写本机录像文件或目录的【绝对路径】。留出重扫与去重。</div>
+      <div class="hint">填写本机录像文件或目录的【绝对路径】。档位是「速度 ↔ 信息量」的权衡：
+        极速整盘粗扫最快、边界最粗；精细事件/场景边界最细、质心轨迹加倍，耗时约多一倍。</div>
       <div class="row"><input type="text" id="stockPath" placeholder="D:/recordings 或 C:/clip.mp4"></div>
+      <div class="presets" id="stockPreset">
+        <button data-p="fast" class="pbtn"><b>⚡ 极速</b><span>快扫 1fps · 场景窗口 20s</span></button>
+        <button data-p="balanced" class="pbtn active"><b>⚖ 均衡</b><span>1fps · 场景窗口 10s</span></button>
+        <button data-p="fine" class="pbtn"><b>🔬 精细</b><span>2fps 320px · 场景窗口 5s</span></button>
+      </div>
       <div class="row">
         <label class="chk"><input type="checkbox" id="stockForce"> 强制重分析（忽略去重）</label>
         <button class="act" id="stockRun">开始分析</button>
@@ -116,6 +193,29 @@ const char* DASHBOARD_HTML = R"XIAOCAM(<!DOCTYPE html>
     </div>
   </section>
 
+  <!-- 摆放阶段 -->
+  <section id="tab-place" hidden>
+    <div class="card">
+      <h2>摆放阶段时间线</h2>
+      <div class="hint">按时序聚类出的「摄像头摆放阶段」（A→B→C 不回头）。跑一次存量分析后自动生成；
+        场景数与阈值可在 config.toml 的 [scene] 调整。</div>
+      <div class="tlbar" id="tlBar"><span class="hint">暂无场景数据</span></div>
+      <div class="tlaxis" id="tlAxis"></div>
+      <div class="row" style="margin-top:6px">
+        <button class="act sec" id="tlRefresh">刷新</button>
+        <a class="act" href="/api/scene-report" target="_blank">打开完整报告（含指纹）</a>
+        <span class="hint">色块宽度 ≈ 该阶段持续时间；悬停查看起止。</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>场景明细</h2>
+      <table id="tlTable">
+        <thead><tr><th>场景</th><th>开始</th><th>结束</th><th>跨度</th><th>分段</th><th>来源文件数</th></tr></thead>
+        <tbody id="tlList"></tbody>
+      </table>
+    </div>
+  </section>
+
   <!-- 设备 -->
   <section id="tab-dev" hidden>
     <div class="card">
@@ -137,14 +237,14 @@ const char* DASHBOARD_HTML = R"XIAOCAM(<!DOCTYPE html>
     </div>
   </section>
 
-  <!-- 场景 -->
+  <!-- HA 场景 -->
   <section id="tab-scene" hidden>
     <div class="card">
       <div class="row">
         <button class="act" id="sceneRefresh">刷新</button>
         <span id="sceneInfo" class="hint"></span>
       </div>
-      <div id="scenes"><span class="hint">场景 / 脚本 / 自动化列表。</span></div>
+      <div id="scenes"><span class="hint">HA 场景 / 脚本 / 自动化列表。</span></div>
     </div>
   </section>
 
@@ -200,10 +300,20 @@ function show(tab){
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
   document.querySelectorAll('main section').forEach(s=>s.hidden = (s.id!=='tab-'+tab));
   if(tab==='review') loadDays();
+  if(tab==='place') loadTimeline();
   if(tab==='dev' && HA_OK) loadDevices();
   if(tab==='scene' && HA_OK) loadScenes();
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.tab));
+
+// ---- 档位选择器（存量 / 实时两处共用）----
+document.querySelectorAll('.presets').forEach(box=>{
+  box.querySelectorAll('.pbtn').forEach(b=>b.onclick=()=>{
+    box.querySelectorAll('.pbtn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');
+  });
+});
+const presetOf = id => { const b=$(id).querySelector('.pbtn.active'); return b?b.dataset.p:'balanced'; };
 
 async function loadStatus(){
   const r = await apiJson('GET','/api/status');
@@ -217,6 +327,10 @@ async function loadStatus(){
     const h=$('haPill');
     if(HA_OK){ h.textContent='HA 已连接 · '+ (s.ha.entity_count||0)+' 实体'; h.className='pill ok'; }
     else { h.textContent='HA 未连接'; h.className='pill bad'; }
+    const rt = s.realtime||{};
+    const sr=$('stRealtime');
+    if(rt.running){ sr.textContent='采集中'; sr.style.color='var(--accent2)'; }
+    else { sr.textContent='未开启'; sr.style.color='var(--dim)'; }
     // 启动自动预置（自动发现+自动连接）在后台完成；连上后首次拉取设备/场景
     if(HA_OK && !was){ loadDevices(); loadScenes(); }
   }
@@ -224,22 +338,24 @@ async function loadStatus(){
 
 // ---- 摄像头：实时 ----
 $('rtStart').onclick = async ()=>{
-  const body={ url:$('rtspUrl').value.trim(), realtime:true,
+  const body={ url:$('rtspUrl').value.trim(), realtime:true, preset:presetOf('rtPreset'),
     fps: parseFloat($('rtspFps').value)||0, width: parseInt($('rtspW').value)||0 };
   if(!body.url){ alert('请填写流地址'); return; }
   const r = await apiJson('POST','/api/realtime/start', body);
-  $('rtStatus').textContent = r.ok? '已启动实时采集' : ('失败: '+r.text);
+  $('rtStatus').textContent = r.ok? '已启动实时采集（档位 '+presetOf('rtPreset')+'）' : ('失败: '+r.text);
+  loadStatus();
 };
 $('rtStop').onclick = async ()=>{
   const r = await apiJson('POST','/api/realtime/stop',{});
   $('rtStatus').textContent = r.ok? '已停止' : ('失败: '+r.text);
+  loadStatus();
 };
 
 // ---- 摄像头：存量 ----
 $('stockRun').onclick = async ()=>{
-  const body={ dir:$('stockPath').value.trim(), force:$('stockForce').checked };
+  const body={ dir:$('stockPath').value.trim(), force:$('stockForce').checked, preset:presetOf('stockPreset') };
   if(!body.dir){ alert('请填写文件或目录路径'); return; }
-  $('stockLog').textContent='提交中…';
+  $('stockLog').textContent='提交中…（档位 '+presetOf('stockPreset')+'）';
   const r = await apiJson('POST','/api/analyze/folder', body);
   if(!r.ok){ $('stockLog').textContent='失败: '+r.text; return; }
   // 轮询日志
@@ -281,7 +397,7 @@ async function loadPreset(){
 $('devDiscover').onclick = async ()=>{
   const box=$('discoverBox');
   box.innerHTML='<span class="hint">正在扫描本机所在子网（8123 端口，约 1~2 秒）…</span>';
-  const r=await apiJson('POST','/api/ha/discover',{});
+  const r = await apiJson('POST','/api/ha/discover',{});
   if(!r.ok){ box.innerHTML='<span class="bad">扫描失败：'+(r.text||'')+'</span>'; return; }
   const cands=r.json.candidates||[];
   if(!cands.length){
@@ -317,16 +433,52 @@ $('ctrlSave').onclick = async ()=>{
 
 // ---- 摄像头：今日事件轮询 ----
 async function loadLive(){
-  const d=new Date(); const day=d.toISOString().slice(0,10);
+  const d=new Date(); const day=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
   const r=await apiJson('GET','/api/events?day='+day);
   if(r.ok && r.json){
     const evs=r.json.events||[];
+    const st=$('stEvents'); st.textContent = evs.length;
+    const last = evs.length? (evs[evs.length-1].start_hms||'') : '';
+    $('stLast').textContent = last || '–';
     $('liveEvents').innerHTML = evs.length? evs.slice(-30).reverse().map(e=>
       `<div class="ev"><span class="t">${e.start_hms||e.start||''}</span>`+
-      `<span>${ (e.seconds!=null?e.seconds+'s':'') } 区域:${e.zone||e.region||'-'} 峰值:${ (e.peak!=null?e.peak.toFixed(4):'-')}</span></div>`
+      `<span class="badge">${e.zone||e.region||'-'}</span>`+
+      `<span>${ (e.seconds!=null?e.seconds+'s':'') } · 峰值 ${ (e.peak!=null?e.peak.toFixed(4):'-')}</span></div>`
     ).join('') : '<span class="hint">（暂无事件）</span>';
   }
 }
+
+// ---- 摆放阶段时间线 ----
+function fmtDur(s){
+  if(s>=86400*2) return Math.round(s/86400)+' 天';
+  if(s>=3600) return (s/3600).toFixed(1)+' 小时';
+  if(s>=60) return Math.round(s/60)+' 分钟';
+  return Math.round(s)+' 秒';
+}
+const sceneColor = i => `hsl(${(i*137+95)%360} 55% 52%)`;
+async function loadTimeline(){
+  const r=await apiJson('GET','/api/scenes');
+  if(!r.ok || !r.json){
+    $('tlBar').innerHTML='<span class="hint">暂无场景数据（先跑一次存量分析）</span>'; return;
+  }
+  const scenes=r.json.scenes||[];
+  const st=$('stScenes'); st.textContent = scenes.length;
+  if(!scenes.length){
+    $('tlBar').innerHTML='<span class="hint">暂无场景数据（先跑一次存量分析）</span>';
+    $('tlAxis').textContent=''; $('tlList').innerHTML='';
+    return;
+  }
+  const total = scenes.reduce((a,s)=>a+Math.max(1,s.duration_sec),0);
+  $('tlBar').innerHTML = scenes.map((s,i)=>
+    `<div class="tlseg" style="flex:${Math.max(1,s.duration_sec)};background:${sceneColor(i)}" `+
+    `title="${s.label} · ${s.start} → ${s.end} · ${fmtDur(s.duration_sec)}">${scenes.length<=8?s.label:''}</div>`).join('');
+  $('tlAxis').innerHTML = `<span>${scenes[0].start}</span><span>${scenes[scenes.length-1].end}</span>`;
+  $('tlList').innerHTML = scenes.map((s,i)=>
+    `<tr><td><span class="sbadge" style="background:${sceneColor(i)}">${s.label}</span></td>`+
+    `<td>${s.start}</td><td>${s.end}</td><td>${fmtDur(s.duration_sec)}</td>`+
+    `<td>${s.segments}</td><td>${s.files}</td></tr>`).join('');
+}
+$('tlRefresh').onclick=loadTimeline;
 
 // ---- 设备 ----
 async function loadDevices(){
@@ -390,10 +542,6 @@ async function onDeviceAct(ev){
     service='set_temperature'; data={temperature:t};
   }
   const r=await apiJson('POST','/api/ha/service',{domain,service,entity_id:eid,data});
-  if(act==='on'&&domain==='light'){
-    const rng=b.parentElement.querySelector('.bri');
-    // 亮度由滑块另发
-  }
   if(r.ok) setTimeout(loadDevices,500);
 }
 $('devices').addEventListener('change', async (ev)=>{
@@ -406,7 +554,7 @@ $('devices').addEventListener('change', async (ev)=>{
 $('devConnect').onclick = async ()=>{ const r=await apiJson('POST','/api/ha/connect',{}); if(r.ok){HA_OK=true; loadStatus(); loadDevices();} };
 $('devRefresh').onclick = loadDevices;
 
-// ---- 场景 ----
+// ---- HA 场景 ----
 async function loadScenes(){
   if(!ENTITIES.length){ const r=await apiJson('GET','/api/ha/states'); if(r.ok) ENTITIES=r.json.entities||[]; }
   const list=ENTITIES.filter(e=>['scene','script','automation'].includes(e.domain));
@@ -509,12 +657,12 @@ function parseCommand(text){
   if(text.includes('场景')||text.includes('脚本')){
     ENTITIES.filter(e=>(e.domain==='scene'||e.domain==='script')&&text.includes(e.name)).forEach(e=>push('homeassistant','turn_on',e.entity_id,null,'运行'+e.name));
   }
-  // 灯（最后，覆盖“所有灯”）
+  // 灯（最后，覆盖"所有灯"）
   if(text.includes('灯')){
     const all = text.includes('所有灯')||text.includes('全部灯')||(text.includes('所有')&&text.includes('灯'));
     if(all){
       ENTITIES.filter(e=>e.domain==='light').forEach(e=>push('light',on?'turn_on':'turn_off',e.entity_id,null,(on?'开':'关')+' '+e.name));
-    } else if(!text.includes('空调')||true){
+    } else {
       findEntities('light',text).forEach(e=>{
         const data={}; const t=extractNum(text);
         if(/调暗|暗一点|小一点/.test(text)) data.brightness_step_pct=-20;
@@ -576,6 +724,7 @@ $('dayLoad').onclick=async()=>{
   await loadPreset();   // 先把 config.toml 预置的所有地址填进界面
   await loadStatus();   // 若启动时已自动连接 HA，这里直接显示已连接并加载设备
   loadLive(); setInterval(loadLive,4000);
+  loadTimeline();
   setInterval(loadStatus,8000);
   if(HA_OK){ loadDevices(); loadScenes(); }
 })();

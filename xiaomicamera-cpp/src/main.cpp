@@ -60,6 +60,8 @@ static void usage() {
         << "  --max-seconds <n>   stop realtime source after N seconds\n"
         << "  --fps <n>           override sample fps\n"
         << "  --width <n>         analysis width (height = width*9/16)\n"
+        << "  --preset <p>        fast | balanced | fine (speed/detail tier, default from\n"
+        << "                      [preset] name, else balanced; explicit flags win)\n"
         << "  --ffmpeg <path>     ffmpeg executable (default: ffmpeg)\n"
         << "  --report-week <n>   write a weekly report over the last n days\n"
         << "  --report-scenes     rebuild scene timeline -> reports/scenes.html\n"
@@ -113,6 +115,7 @@ static AnalyzerOptions make_analyzer_options(const AppOptions& a, double fps) {
     o.idle_timeout_sec = a.cfg.num("motion", "idle_timeout_sec", 6.0);
     o.global_motion_reject = a.cfg.boolean("motion", "global_motion_reject", true);
     o.global_motion_ratio = a.cfg.num("motion", "global_motion_ratio", 0.55);
+    o.centroid_every = a.cfg.integer("motion", "centroid_every", 4);
     o.include_roi = a.cfg.rects("analysis", "include_roi");
     o.exclude_roi = a.cfg.rects("analysis", "exclude_roi");
     return o;
@@ -133,9 +136,39 @@ static FrameSource::Options make_source_options(const AppOptions& a, double fps,
     return s;
 }
 
-// 把用户请求的并行数收敛到安全范围：0/负数 = 自动（核数一半，上限 8），硬上限 16。
-// 每个 worker 各带一个 ffmpeg 子进程；本机（22 核）实测 jobs=12 略优于 4（115 vs 108×），
+// 把用户请求的并行数收敛到安全范围：0/负数 = 自动（核数一半，上限 8），硬上限 16。// 每个 worker 各带一个 ffmpeg 子进程；本机（22 核）实测 jobs=12 略优于 4（115 vs 108×），
 // NAS/慢盘 I/O 受限时更多并行收益更大，故自动上限放到 8。
+std::string xc::normalize_preset(const std::string& name) {
+    std::string n = lower(trim(name));
+    if (n == "fast" || n == "极速" || n == "speed") return "fast";
+    if (n == "fine" || n == "精细" || n == "detail" || n == "detailed") return "fine";
+    return "balanced";  // 含空串与未知名
+}
+
+// 按档位改写选项。CLI 显式给过的 --fps/--width/--fast-scan 永远优先。
+// 通过改写 cfg 原始键生效（make_*_options 统一从 cfg 读），不侵入各 option 结构。
+void xc::apply_preset(AppOptions& a, const std::string& name) {
+    if (name.empty()) return;
+    std::string p = normalize_preset(name);
+    a.preset = p;
+    if (p == "fast") {
+        if (!a.fast_scan_explicit) a.fast_scan = true;
+        if (!a.fps_explicit && a.fps_override <= 0) a.fps_override = 1;
+        if (!a.width_explicit && a.width_override <= 0) a.width_override = 160;
+        a.cfg.raw["folder"]["sample_fps"] = "1";
+        a.cfg.raw["scene"]["window_sec"] = "20";
+    } else if (p == "fine") {
+        if (!a.fast_scan_explicit) a.fast_scan = false;
+        if (!a.fps_explicit && a.fps_override <= 0) a.fps_override = 2;
+        if (!a.width_explicit && a.width_override <= 0) a.width_override = 320;
+        a.cfg.raw["folder"]["sample_fps"] = "2";
+        a.cfg.raw["scene"]["window_sec"] = "5";
+        a.cfg.raw["scene"]["match_corr"] = "0.78";
+        a.cfg.raw["motion"]["centroid_every"] = "2";
+    }
+    // balanced：完全按 config.toml，不动任何值
+}
+
 int xc::clamp_jobs(int requested) {
     unsigned hw = std::thread::hardware_concurrency();
     int auto_jobs = hw > 0 ? static_cast<int>(hw / 2) : 2;
@@ -589,6 +622,29 @@ static int run_selftest() {
             "scene letter sequence");
     }
 
+    // 16) 分析档位：归一化与显式覆盖优先级
+    {
+        chk(normalize_preset(" Fast ") == "fast" && normalize_preset("detailed") == "fine" &&
+                normalize_preset("乱写") == "balanced",
+            "preset normalization falls back to balanced");
+        AppOptions pa;
+        pa.fast_scan = true;            // 模拟 CLI --fast-scan（标志与值成对出现）
+        pa.fast_scan_explicit = true;   // fine 档不得关掉它
+        apply_preset(pa, "fine");
+        chk(pa.fast_scan && pa.width_override == 320 && pa.cfg.num("scene", "window_sec", 0) == 5,
+            "fine preset keeps explicit fast-scan, sets width/scene window");
+        AppOptions pb;
+        pb.width_explicit = true;
+        pb.width_override = 480;
+        apply_preset(pb, "fast");
+        chk(pb.width_override == 480 && pb.fast_scan,
+            "fast preset respects explicit width, forces fast-scan");
+        AppOptions pc;
+        apply_preset(pc, "balanced");
+        chk(pc.width_override <= 0 && !pc.fast_scan,
+            "balanced preset touches nothing");
+    }
+
     std::cout << "--- selftest: " << pass << "/" << (pass + fail) << " passed ---\n";
     return fail == 0 ? 0 : 1;
 }
@@ -622,10 +678,11 @@ int main(int argc, char** argv) {
         else if (k == "--dry-run") a.dry_run = true;
         else if (k == "--selftest") a.selftest = true;
         else if (k == "--jobs") a.jobs = std::atoi(next().c_str());
-        else if (k == "--fast-scan") a.fast_scan = true;
+        else if (k == "--fast-scan") { a.fast_scan = true; a.fast_scan_explicit = true; }
         else if (k == "--max-seconds") a.max_seconds = std::atof(next().c_str());
-        else if (k == "--fps") a.fps_override = std::atof(next().c_str());
-        else if (k == "--width") a.width_override = std::atoi(next().c_str());
+        else if (k == "--fps") { a.fps_override = std::atof(next().c_str()); a.fps_explicit = true; }
+        else if (k == "--width") { a.width_override = std::atoi(next().c_str()); a.width_explicit = true; }
+        else if (k == "--preset") a.preset = next();
         else if (k == "--ha-url") a.ha.url = next();
         else if (k == "--ha-device") a.ha.device = next();
         else if (k == "--ha-push") a.ha.enabled = true;
@@ -651,6 +708,22 @@ int main(int argc, char** argv) {
     if (a.ha.enabled) {
         std::cout << "[xc] HA 上传已启用 -> " << (a.ha.url.empty() ? "(未配置 url，将跳过)" : a.ha.url)
                   << " device=" << a.ha.device << (a.ha_dry_run ? " [dry-run]" : "") << "\n";
+    }
+
+    // 分析档位：CLI 未指定 --preset 时取 [preset] name（默认 balanced）
+    {
+        std::string p = trim(a.preset);
+        if (p.empty() || p == "balanced") {
+            // 允许 config.toml 指定默认档；CLI 传过 --preset 时保持用户选择
+            std::string cfg_p = a.cfg.str("preset", "name", "balanced");
+            a.preset = (p.empty() ? cfg_p : p);
+        }
+        apply_preset(a, a.preset);
+        std::cout << "[xc] 分析档位：" << a.preset
+                  << (a.preset == "fast" ? "（极速：关键帧快扫 + 1fps + 160px + 场景窗口 20s）"
+                      : a.preset == "fine" ? "（精细：2fps + 320px + 场景窗口 5s + 质心加倍）"
+                                           : "（均衡：按 config.toml）")
+                  << "\n";
     }
 
     StoreOptions so;
