@@ -1,0 +1,58 @@
+// 分析核心的公共声明：供 CLI (main.cpp) 与控制台 (console.cpp) 共用。
+// 不引入任何第三方依赖，纯 C++17 标准库 + 系统库。
+#pragma once
+#include <atomic>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "analyzer.h"
+#include "ha_upload.h"
+#include "store.h"
+#include "util.h"
+
+namespace xc {
+
+// 全局运行选项（原 main.cpp 内联结构，提取到此处以便控制台复用）
+struct AppOptions {
+    Config cfg;
+    std::string config_path = "config.toml";
+    std::string out_dir = "out";
+    std::string source;
+    std::string folder_dir;
+    std::string ffmpeg = "ffmpeg";
+    std::string ffprobe = "ffprobe";
+    bool folder_once = false;
+    bool folder_watch = false;
+    bool force = false;
+    bool dry_run = false;
+    bool selftest = false;
+    double max_seconds = 0;
+    double fps_override = 0;
+    int width_override = 0;
+    HaConfig ha;
+    bool ha_dry_run = false;
+    int week_days = 0;
+    bool extract_clips = false;
+    bool console = false;       // 启动 Web 控制台
+    int console_port = 0;       // 控制台端口（0=自动从 7788 起）
+};
+
+// 分析一路源（文件或 RTSP），返回产生的事件数。
+//   on_event  : 每产出一个事件时回调（控制台用它计数/推送），可为空。
+//   stop      : 非空时，循环分析（RTSP 重连 / 长文件）会检查此标志以便随时停止。
+// touched_days 会被追加本分析触及的日期（YYYY-MM-DD）。
+int analyze_stream(const AppOptions& a, EventStore& store, const std::string& input,
+                   double start_epoch, bool realtime, double fps, int width,
+                   std::vector<std::string>& touched_days,
+                   std::function<void(const MotionEvent&)> on_event = {},
+                   std::atomic<bool>* stop = nullptr);
+
+// 扫一遍存量目录并分析。返回处理的文件数。
+//   width: 分析宽度（与 analyze_stream 一致）。
+//   log  : 进度回调（控制台用它转发到任务日志）。
+int analyze_folder(const AppOptions& a, EventStore& store, const std::string& dir,
+                   bool force, int width, std::vector<std::string>& touched,
+                   std::function<void(const std::string&)> log = {});
+
+}  // namespace xc

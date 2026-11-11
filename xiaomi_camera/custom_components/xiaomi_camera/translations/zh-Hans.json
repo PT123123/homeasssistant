@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接小米摄像头",
+        "description": "填写 go2rtc 地址（手机 App 用 12984，Termux 用 1984）。配置完成后把生成的 webhook 地址填入 App 的「摄像头」页。",
+        "data": {
+          "go2rtc_url": "go2rtc API 地址",
+          "rtsp_url": "RTSP 流地址",
+          "stream": "流名称",
+          "device": "设备标识",
+          "cooldown": "运动状态保持秒数"
+        }
+      }
+    },
+    "error": {
+      "invalid_url": "地址必须以 http:// 或 https:// 开头"
+    },
+    "abort": {
+      "already_configured": "该设备已配置"
+    }
+  }
+}

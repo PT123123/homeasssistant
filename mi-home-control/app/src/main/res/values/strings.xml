@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_voice_short">语音控制</string>
+    <string name="sc_voice_long">直接说话下指令</string>
+    <string name="sc_on_short">打开所有灯</string>
+    <string name="sc_on_long">打开家里全部灯光</string>
+    <string name="sc_off_short">关闭所有灯</string>
+    <string name="sc_off_long">关闭家里全部灯光</string>
+</resources>

@@ -1,0 +1,64 @@
+# ============================================================
+#  xiaomicamera-cpp 配置
+#  与 xiaomicamera-pc/config.toml 同构，可直接复制过来用。
+#  只列 C++ 版真正读取的键；其余段保留以便两端对照。
+# ============================================================
+
+[camera]
+name = "livingroom"
+# 实时源：go2rtc 转出来的本地流，或摄像头原生 RTSP
+rtsp = "rtsp://127.0.0.1:8554/livingroom"
+sample_fps = 2.0
+
+[capture]
+reconnect_delay_sec = 5    # RTSP 断流后的重连间隔
+
+[analysis]
+# C++ 版把画面缩到这个宽度做帧差（高度自动取 9/16）；比 Python 版的 640 轻
+cpp_width = 160
+include_roi = []           # 归一化 [x0,y0,x1,y1]，留空 = 全画面
+exclude_roi = []
+
+[motion]
+min_area_ratio = 0.005     # 运动像素占比超过它才算有动静
+min_duration_sec = 1.5     # 连续动多久才开事件
+idle_timeout_sec = 6.0     # 静止多久算事件结束
+global_motion_reject = true
+global_motion_ratio = 0.55 # 全画面变化 >= 此比例视为云台转动/切换，丢弃
+
+[report]
+merge_gap_sec = 90
+
+# ---- Home Assistant 上报（可选，零运行时依赖）----
+# 启用后，每个事件收尾时直接用 WinHTTP POST 到 HA 的 webhook，不再需要 ha_bridge.py。
+# 拿到地址：HA → 集成 → xiaomi_camera → 配置 → webhook 地址（形如 http://<HA>:8123/api/webhook/<ID>）。
+# 留空 url 或 enabled=false 则完全不发网络请求。
+[ha]
+enabled = false
+url = ""
+device = "livingroom"
+
+[folder]
+dir = ""                       # 例 "D:/camera" 或 "//NAS/xiaomi/livingroom"
+extensions = [".mp4", ".mkv", ".avi", ".mov", ".ts"]
+recursive = true
+poll_sec = 30
+# C++ 版默认 0（不做「等文件写完」）；Python 版是 20。
+# 若摄像头正在往共享目录写，改成 20 更稳。
+stable_sec = 0
+max_files_per_run = 20
+min_file_mb = 0.2
+sample_fps = 1.0
+auto_report = true
+write_index = true
+
+# ---- 控制台的设备控制连接（仪表盘用；填一次就记住）----
+# base 留空 = 启动时自动扫局域网发现 Home Assistant（不写死 IP），
+# 发现成功会自动把地址写回这里。token 是 HA 的长期访问令牌：
+# HA → 用户 → 安全 → 创建令牌。只跑摄像头分析可以不填 token。
+[ha_control]
+enabled = false
+base = ""
+token = ""
+device = "livingroom"
+auto_discover = true

@@ -1,0 +1,3 @@
+generate_report:
+  name: 生成日报
+  description: 把今日运动事件汇总成 HTML 日报，写入 www/xiaomi_camera_report.html（可通过 /local/xiaomi_camera_report.html 访问）。

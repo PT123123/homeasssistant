@@ -1,0 +1,31 @@
+# ===== 上游开源仓库（浅克隆，各自有自己的仓库与 LICENSE，不放进本仓库）=====
+home-assistant-core/
+ha_xiaomi_home/
+hass-xiaomi-miot/
+home-assistant-android/
+
+# ===== 本机归档 / 数据（体积大且含旧版隐私内容）=====
+_archive/
+
+# ===== 会话与本机工具数据 =====
+.workbuddy/
+.zcode/
+out/
+
+# ===== Python 构建产物 =====
+__pycache__/
+*.pyc
+
+# ===== C++ 构建产物 =====
+xiaomicamera-cpp/build/
+*.exe
+
+# ===== Android 构建产物与签名 =====
+mi-home-control/.gradle/
+mi-home-control/build/
+mi-home-control/app/build/
+mi-home-control/local.properties
+mi-home-control/.idea/
+*.apk
+*.jks
+*.keystore

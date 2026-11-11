@@ -1,0 +1,31 @@
+Home Assistant 安卓 + 米家接入
+============================
+
+安卓手机安装
+------------
+官方 Companion App（Google Play）：
+https://play.google.com/store/apps/details?id=io.homeassistant.companion.android
+官方安装说明：
+https://companion.home-assistant.io/docs/getting_started/
+
+说明：安卓 App 是连接客户端，家里还需要先运行一个 Home Assistant 服务端（例如树莓派、NAS、迷你主机或虚拟机）。安装 App 本身不会自动提供服务端。
+
+米家接入
+--------
+推荐先尝试小米官方 Xiaomi Home 集成：
+https://github.com/XiaoMi/ha_xiaomi_home
+
+在 Home Assistant 中安装/配置：
+1. 确认 Home Assistant 服务端已运行，并且可在浏览器打开。
+2. 通过 HACS 添加自定义仓库 XiaoMi/ha_xiaomi_home，类别选 Integration；按仓库 README 安装后重启 Home Assistant。
+3. 在“设置 → 设备与服务 → 添加集成”中搜索 Xiaomi Home，按页面提示用米家账号授权/扫码。
+4. 选择账号所在地区/服务器区域；米家设备需已在同一小米账号下。
+
+如果官方集成不支持你的具体设备，可再尝试 Xiaomi Miot：
+https://github.com/al-one/hass-xiaomi-miot
+
+账号密码、验证码、二维码授权只在你自己的 Home Assistant 界面操作，不要发给别人。不同型号和地区支持情况可能不同。
+
+下一步需要的信息
+----------------
+要把米家真正加到你的 Home Assistant，需要先知道服务端地址（例如 http://homeassistant.local:8123）和你希望接入的设备型号。不要在此文件填写账号密码或验证码。

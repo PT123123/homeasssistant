@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="voice_control"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_voice_short"
+        android:shortcutLongLabel="@string/sc_voice_long">
+        <intent
+            android:action="com.mihome.console.action.VOICE"
+            android:targetPackage="com.mihome.console"
+            android:targetClass="com.mihome.console.MainActivity">
+            <extra android:name="cmd" android:value="语音" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="lights_on"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_on_short"
+        android:shortcutLongLabel="@string/sc_on_long">
+        <intent
+            android:action="com.mihome.console.action.LIGHTS_ON"
+            android:targetPackage="com.mihome.console"
+            android:targetClass="com.mihome.console.MainActivity">
+            <extra android:name="cmd" android:value="打开所有灯" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="lights_off"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_off_short"
+        android:shortcutLongLabel="@string/sc_off_long">
+        <intent
+            android:action="com.mihome.console.action.LIGHTS_OFF"
+            android:targetPackage="com.mihome.console"
+            android:targetClass="com.mihome.console.MainActivity">
+            <extra android:name="cmd" android:value="关闭所有灯" />
+        </intent>
+    </shortcut>
+</shortcuts>

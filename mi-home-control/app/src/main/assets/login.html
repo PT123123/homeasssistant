@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录小米账号</title>
+<style>
+  body{margin:0;padding:18px;background:#0f1115;color:#e5e7eb;
+       font:14px/1.6 system-ui,-apple-system,sans-serif}
+  h1{font-size:18px;color:#60a5fa;margin:0 0 6px}
+  .note{font-size:12px;color:#94a3b8;margin-bottom:18px}
+  .card{background:#171a21;border:1px solid #262b36;border-radius:10px;
+        padding:14px;margin-bottom:12px}
+  label{display:block;font-size:12px;color:#93c5fd;margin:8px 0 4px}
+  input{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;
+        border:1px solid #334155;background:#0b0e14;color:#e5e7eb;font-size:15px}
+  button{width:100%;margin-top:14px;padding:11px;border:0;border-radius:8px;
+        background:#2563eb;color:#fff;font-size:15px;font-weight:600}
+  button.ghost{background:#1f2937;color:#cbd5e1}
+  img#captcha{max-width:200px;border-radius:6px;margin-top:8px;display:block}
+  .msg{margin-top:12px;padding:10px;border-radius:8px;font-size:13px;
+       background:#1e293b;color:#cbd5e1}
+  .msg.ok{background:#064e3b;color:#a7f3d0}
+  .msg.err{background:#7f1d1d;color:#fecaca}
+  .hidden{display:none}
+  code{color:#fbbf24}
+</style>
+</head>
+<body>
+<h1>登录小米账号</h1>
+<div class="note">密码只在<b>本机应用 → 本机 go2rtc → 小米云</b>之间流动，不经过电脑、不写日志。
+  登录成功后凭据由 AndroidKeyStore 加密保存在本机，重启手机也无需重登。</div>
+
+<div class="card">
+  <form id="fLogin">
+    <label>账号（手机号 / 邮箱 / 小米 ID）</label>
+    <input name="username" autocomplete="username" required>
+    <label>密码</label>
+    <input name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">登录</button>
+  </form>
+
+  <form id="fCaptcha" class="hidden">
+    <label>请输入图片验证码</label>
+    <img id="captcha" alt="验证码">
+    <input name="captcha" required autocomplete="off">
+    <button type="submit">提交验证码</button>
+  </form>
+
+  <form id="fVerify" class="hidden">
+    <label>小米要求二次验证，请输入收到的验证码</label>
+    <div id="verifyTarget" class="note"></div>
+    <input name="verify" required autocomplete="one-time-code">
+    <button type="submit">提交验证码</button>
+  </form>
+
+  <div id="msg" class="msg">等待登录…</div>
+  <button id="back" class="ghost hidden" type="button">返回主界面</button>
+</div>
+
+<script>
+const API = 'api/xiaomi';
+const $ = id => document.getElementById(id);
+let stage = 'login';
+
+function show(text, kind) {
+  const m = $('msg');
+  m.textContent = text;
+  m.className = 'msg' + (kind ? ' ' + kind : '');
+}
+function only(which) {
+  $('fLogin').classList.toggle('hidden', which !== 'login');
+  $('fCaptcha').classList.toggle('hidden', which !== 'captcha');
+  $('fVerify').classList.toggle('hidden', which !== 'verify');
+}
+function bridge() { return (typeof XiaomiAuth !== 'undefined') ? XiaomiAuth : null; }
+
+async function post(values) {
+  const r = await fetch(API, {method: 'POST', body: new URLSearchParams(values)});
+  if (r.status === 401) {
+    let d = {};
+    try { d = await r.json(); } catch (e) {}
+    if (d.captcha) {
+      stage = 'captcha';
+      only('captcha');
+      $('captcha').src = 'data:image/jpeg;base64,' + d.captcha;
+      show('需要图片验证码，填好继续', '');
+    } else {
+      stage = 'verify';
+      only('verify');
+      $('verifyTarget').textContent = d.verify_email || d.verify_phone || '请查看手机短信或邮箱';
+      show('需要二次验证，填入收到的验证码', '');
+    }
+    return;
+  }
+  if (!r.ok) {
+    show('登录失败（HTTP ' + r.status + '）：' + (await r.text()).slice(0, 200), 'err');
+    return;
+  }
+  stage = 'done';
+  show('✓ 已登录：凭据已保存到本机，正在自动发现摄像头…', 'ok');
+  $('back').classList.remove('hidden');
+  const b = bridge();
+  if (b) { try { b.loggedIn(); } catch (e) {} }
+}
+
+$('fLogin').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const b = bridge();
+  if (b) { try { b.credentials(String(f.get('username')), String(f.get('password'))); } catch (e) {} }
+  show('正在登录…', '');
+  post({username: String(f.get('username')), password: String(f.get('password'))});
+});
+$('fCaptcha').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  show('正在校验…', '');
+  post({captcha: String(f.get('captcha'))});
+});
+$('fVerify').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  show('正在校验…', '');
+  post({verify: String(f.get('verify'))});
+});
+$('back').addEventListener('click', () => {
+  const b = bridge();
+  if (b) { try { b.close(); } catch (e) {} }
+});
+
+// 已经登录过就直接告诉宿主，不必再输一次密码
+fetch(API, {cache: 'no-store'}).then(r => r.json()).then(list => {
+  if (Array.isArray(list) && list.length) {
+    stage = 'done';
+    show('✓ 会话已就绪（' + list.join('、') + '），无需重复登录', 'ok');
+    $('back').classList.remove('hidden');
+  }
+}).catch(() => {});
+</script>
+</body>
+</html>

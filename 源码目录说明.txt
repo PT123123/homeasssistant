@@ -1,0 +1,15 @@
+开源源码目录说明
+================
+
+home-assistant-core/       Home Assistant 核心服务端源码（Apache-2.0）
+ha_xiaomi_home/             小米官方米家 Home Assistant 集成（小米专有限制许可）
+hass-xiaomi-miot/           社区 Xiaomi Miot 集成（许可见该仓库 LICENSE）
+home-assistant-android/     Home Assistant 官方 Android Companion App 源码
+
+自制 App 建议通过 Home Assistant REST/WebSocket API 控制 HA 中的设备：
+https://developers.home-assistant.io/docs/api/rest/
+https://developers.home-assistant.io/docs/api/websocket/
+
+重要：小米官方集成的许可证限制其仅用于非商业用途的 Home Assistant，并禁止将该集成或小米云 API 用于开发独立 App。做自己的 App 时，让 App 调用 Home Assistant API，由 HA 内的集成负责米家设备接入。请在使用或分发前阅读每个仓库附带的 LICENSE / LICENSE.md。
+
+以上仓库通过浅克隆下载（只含最新版本提交，不含完整历史）。在各文件夹中运行 git pull 可更新。
