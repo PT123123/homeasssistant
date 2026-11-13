@@ -1,9 +1,11 @@
 # 米家控制台 · HA 仪表盘（深色，按房间/摄像头/快捷动作组织）
 # configuration.yaml 里 lovelace: mode: yaml 才会读本文件；改完开发者工具里
-# 「重新加载 YAML」或重启即可。
+# 「重新加载 YAML」或重启即可。自定义卡片在 www/xiaomi-day-card.js，
+# 资源在 configuration.yaml 的 lovelace.resources 注册。
 title: 米家控制台
 background: var(--primary-background-color)
 views:
+  # ───────────────────────────── 首页 ─────────────────────────────
   - title: 首页
     path: home
     icon: mdi:home-assistant
@@ -11,9 +13,16 @@ views:
       - type: vertical-stack
         cards:
           - type: markdown
+            title: 🏠 米家控制台
             content: >-
-              ## 🏠 米家控制台
-              摄像头事件联动 · 设备控制 · 快捷指令
+              {% set count = states('sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian') %}
+              {% set last = state_attr('sensor.xiao_mi_she_xiang_tou_livingroom_zui_jin_yi_ci_shi_jian', 'region') %}
+              {% if count and count | int > 0 %}
+              摄像头今天已记录 **{{ count }} 次活动**，最近一次在 {{ states('sensor.xiao_mi_she_xiang_tou_livingroom_zui_jin_yi_ci_shi_jian') }}（{{ last if last else '未知区域' }}）。
+              {% else %}
+              摄像头今天还没有记录到活动。
+              {% endif %}
+              去看 → [今日分析](/lovelace-day) · [历史周报](/lovelace-week)
 
       - type: horizontal-stack
         cards:
@@ -22,62 +31,144 @@ views:
             name: 今日事件
             min: 0
             max: 50
+            needle: true
             severity:
               green: 0
               yellow: 20
               red: 40
-          - type: entity
-            entity: binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
-            name: 运动检测
+          - type: gauge
+            entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_feng_zhi
+            name: 今日峰值
+            min: 0
+            max: 1
+            needle: true
+            severity:
+              green: 0
+              yellow: 0.4
+              red: 0.75
 
       - type: picture-glance
         title: 摄像头 · 实时画面
         entities:
           - binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
-          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_feng_zhi
+          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian
           - sensor.xiao_mi_she_xiang_tou_livingroom_zui_jin_yi_ci_shi_jian
         camera_image: camera.xiao_mi_she_xiang_tou_livingroom_shi_shi_hua_mian
 
-      - type: entities
-        title: 摄像头分析
-        entities:
-          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian
-          - sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_feng_zhi
-          - sensor.xiao_mi_she_xiang_tou_livingroom_zui_jin_yi_ci_shi_jian
-          - sensor.xiao_mi_she_xiang_tou_livingroom_yi_chu_li_zheng
+      - type: custom:xiaomi-day-card
+        entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian_xian
+        week_entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_7tian_qu_shi
+        title: 今天在干嘛
 
       - type: logbook
-        title: 事件日志
+        title: 事件日志（24 小时）
         entities:
           - binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
         hours_to_show: 24
 
-  - title: 摆放阶段
-    path: scenes
-    icon: mdi:map-marker-move
+  # ─────────────────────────── 今日分析 ───────────────────────────
+  - title: 今日分析
+    path: day
+    icon: mdi:chart-timeline-variant
     cards:
+      - type: custom:xiaomi-day-card
+        entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian_xian
+        week_entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_7tian_qu_shi
+        title: 今日活动分析
+
+      - type: markdown
+        title: 📝 今天的一天（自动小结）
+        content: |-
+          {% set segs = state_attr('sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian_xian', 'sessions') or [] %}
+          {% set zones = state_attr('sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian_xian', 'zones') or [] %}
+          {% set longest = state_attr('sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian_xian', 'longest') %}
+          {% if segs | length == 0 %}
+          今天还没有记录到活动。事件由米家控制台 App / xiaomicamera-cpp 通过 webhook 上报。
+          {% else %}
+          {% for seg in segs %}
+          **{{ seg.start }} - {{ seg.end }}**：{{ seg.events }} 次活动，累计 {{ seg.active_sec }} 秒
+          {% endfor %}
+          {% if zones | length > 0 %}
+          活动主要发生在 **{{ zones[0].zone }}** 区域（{{ zones[0].events }} 次）。
+          {% endif %}
+          {% if longest %}
+          最长的一次在 {{ longest.start }}，持续 {{ longest.seconds }} 秒（{{ longest.region }}）。
+          {% endif %}
+          {% endif %}
+
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: 生成日报
+            icon: mdi:file-chart
+            tap_action:
+              action: call-service
+              service: xiaomi_camera.generate_report
+              data:
+                days: 1
+          - type: button
+            name: 生成周报
+            icon: mdi:calendar-week
+            tap_action:
+              action: call-service
+              service: xiaomi_camera.generate_report
+              data:
+                days: 7
+
       - type: markdown
         content: >-
-          **说明**：本机 C++ 分析器（xiaomicamera-cpp）按时间序聚类出摄像头摆放阶段
-          （场景 A→B→C，不回头），结果见 `out/reports/scenes.html`；
-          这里的设备卡片需要登录米家账号（设置 → 添加集成 → Xiaomi Home）后出现。
+          [📄 **打开日报 HTML**](/local/xiaomi_camera_report.html) ·
+          [📅 **打开周报 HTML**](/local/xiaomi_camera_week.html)
+          ——先点上面的「生成」按钮刷新内容。
 
-      - type: entities
-        title: 快捷动作（对应 APK 快捷指令）
+      - type: logbook
+        title: 事件日志（24 小时）
         entities:
-          - entity: group.all_lights
-            name: 所有灯
-          - entity: group.all_covers
-            name: 所有窗帘
+          - binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
+        hours_to_show: 24
 
-      - type: button
-        name: 生成摄像头日报
-        icon: mdi:file-chart
-        tap_action:
-          action: call-service
-          service: xiaomi_camera.generate_report
-          target: {}
+  # ─────────────────────────── 历史周报 ───────────────────────────
+  - title: 历史周报
+    path: week
+    icon: mdi:calendar-week
+    cards:
+      - type: markdown
+        title: 📅 近 7 天趋势
+        content: |-
+          {% set wk = state_attr('sensor.xiao_mi_she_xiang_tou_livingroom_jin_7tian_qu_shi', 'days') or [] %}
+          {% if wk | length == 0 %}
+          还没有统计数据（事件落盘后这里会出现每天的趋势）。
+          {% else %}
+          | 日期 | 事件 | 累计活跃 | 峰值 | 最活跃 |
+          | :-- | --: | --: | --: | :-- |
+          {% for d in wk -%}
+          | {{ d.date }} | {{ d.count }} 次 | {{ d.active_sec }} 秒 | {{ '%.4f' % d.peak }} | {% if d.busiest_hour != none %}{{ '%02d' % d.busiest_hour }}:00{% else %}—{% endif %} |
+          {% endfor -%}
+          {% set total = wk | map(attribute='count') | sum %}
+          {% set act = wk | map(attribute='active_sec') | sum %}
+          **合计 {{ total }} 次 / {{ act }} 秒**，数据落盘在 `ha_config/xiaomi_camera_events/`，重启不丢。
+          {% endif %}
 
+      - type: history-graph
+        title: 今日事件数走势
+        entities:
+          - entity: sensor.xiao_mi_she_xiang_tou_livingroom_jin_ri_shi_jian
+            name: 今日事件
+        hours_to_show: 24
+
+      - type: history-graph
+        title: 运动检测（24 小时）
+        entities:
+          - entity: binary_sensor.xiao_mi_she_xiang_tou_livingroom_yun_dong_jian_ce
+            name: 运动检测
+        hours_to_show: 24
+
+      - type: markdown
+        content: >-
+          📅 [**打开周报 HTML**](/local/xiaomi_camera_week.html)
+          （近 7 天，先在「今日分析」页点「生成周报」刷新）。
+
+  # ─────────────────────────── PocketFleet ───────────────────────────
   - title: PocketFleet
     path: fleet
     icon: mdi:cellphone-link
@@ -85,9 +176,12 @@ views:
       - type: entities
         title: 工作节点
         entities:
-          - binary_sensor.pixel_test_zai_xian
-          - sensor.pixel_test_dang_qian_ren_wu
-          - sensor.pixel_test_zui_jin_xin_tiao
+          - entity: binary_sensor.pixel_test_zai_xian
+            name: pixel · 在线
+          - entity: sensor.pixel_test_dang_qian_ren_wu
+            name: pixel · 当前任务
+          - entity: sensor.pixel_test_zui_jin_xin_tiao
+            name: pixel · 最近心跳
 
       - type: markdown
         content: >-
@@ -95,6 +189,7 @@ views:
           填 webhook 地址后，会自动出现在这里（在线状态 / 当前任务 / 最近心跳）。
           APK 状态变化即推、无变化约 5 分钟心跳一次；60 秒无心跳自动判离线。
 
+  # ─────────────────────────── 设置向导 ───────────────────────────
   - title: 设置向导
     path: setup
     icon: mdi:cog
@@ -106,6 +201,20 @@ views:
              `Xiaomi Home` → 登录小米账号 → 选区域 → 设备自动进来。
           2. **xiaomi_miot（社区）**：同上，搜索 `Xiaomi Miot Auto`，支持本地
              token 模式（更快）。
-          3. **摄像头联动**：xiaomicamera-cpp / APK 的 webhook 已接好
+          3. **摄像头联动**：米家控制台 App / xiaomicamera-cpp 的 webhook 已接好
              （本集成 entry「小米摄像头 · livingroom」）。
              webhook 地址：`http://<HA地址>:8123/api/webhook/<见 .local_secret.webhook>`
+
+      - type: markdown
+        title: 📊 分析能力（xiaomi_camera v0.9.0）
+        content: >-
+          - **事件落盘**：`ha_config/xiaomi_camera_events/events_<设备>_<日期>.jsonl`，
+            重启不丢，周报/Agent bundle 从这里回读近 7 天。
+          - **今日分析**：24h 分布、活跃段（间隔 &gt; 25 分钟聚类）、区域分布，
+            见「今日分析」视图；数据源是 `今日时间线` 传感器 attributes。
+          - **日报 / 周报**：服务 `xiaomi_camera.generate_report`（days=1 日报，
+            days=7 周报）→ `www/xiaomi_camera_report.html` / `www/xiaomi_camera_week.html`。
+          - **Agent 契约**：`GET /api/xiaomi_camera/bundle?days=7`（需 HA 认证），
+            schema 与 xiaomicamera-cpp 的 `xc-agent-bundle/1.0` 对齐，下游 AI 直接读。
+          - **事件流**：自动化可监听 `xiaomi_camera_motion` 事件
+            （含 device / start / end / seconds / peak / region / label）。

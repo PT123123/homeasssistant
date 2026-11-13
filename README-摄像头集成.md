@@ -120,11 +120,45 @@ HA 集成只认统一后的 `motion_event`，不知道事件来自哪一端；�
   webhook 地址存 `ha_config/.local_secret.webhook`。
 - **启动**：手动跑 `start_ha.bat`（工作区根）；要开机自启就把这个 bat
   拖进「shell:startup」文件夹（本会话沙箱拦了写入，需手动放一次）。
-- **面板**：`ha_config/ui-lovelace.yaml`（YAML 模式）+ `themes/mihome_dark.yaml`
-  深色主题（用户 → 主题里选）。
+- **面板**：`ha_config/ui-lovelace.yaml`（YAML 模式，自定义卡片
+  `ha_config/www/xiaomi-day-card.js`）；主题在用户资料里手动选 MiHome Dark
+  （2026.2 的 frontend 配置不支持 default_theme 键，写了会让 frontend 整链挂掉）。
 - **迁移到其它机器**：装 WSL2 + python3.13 venv（或直接 HAOS），把 `ha_config/`
-  拷过去 `hass -c <路径>` 即可；sqlite 记录库在 WSL 内 `/root/ha.db`，
-  摄像头事件内存态重启清零。
+  拷过去 `hass -c <路径>` 即可；sqlite 记录库在 WSL 内 `/root/ha.db`；
+  **事件已落盘**（`ha_config/xiaomi_camera_events/`），随 ha_config 一起迁移、重启不丢。
+
+## xiaomicamera-cpp → HA 迁移覆盖（2026-11-14，xiaomi_camera v0.9.0）
+
+结论：**HA 现在是事件数据的唯一出口**——查看、报表、统计、给下游 AI 的契约全部
+在 HA 侧闭环，不再依赖 xiaomicamera-cpp 的任何产物。`xiaomicamera-cpp/` 与桌面
+旧 `xiaomicamera/` 文件夹一样**可废弃**（PC 端如果还需要分析本地录像文件，才留它当引擎）。
+
+| cpp 功能 | HA v0.9.0 对应 | 状态 |
+|---|---|---|
+| 事件接收（webhook `motion_event`） | 原有，v0.9.0 起落盘 `xiaomi_camera_events/events_<设备>_<日期>.jsonl` | ✅ 已升级：重启不丢 |
+| 深色日报 HTML（摘要/明细） | `xiaomi_camera.generate_report`（days=1）→ `/local/xiaomi_camera_report.html`，新增 24h SVG 分布/活跃段/区域分布/周趋势 | ✅ 重写 |
+| 周报 `--report-week` | 同一服务 days=7 → `/local/xiaomi_camera_week.html`（7 天柱图 + 每天活跃段折叠表） | ✅ 新增 |
+| 回看索引 `index_<日期>.md` | HA 侧由「历史周报」视图 + 落盘 jsonl 承担 | ✅ 等价 |
+| 24h 分布统计 | 「今日时间线」传感器 attributes（hourly_counts/hourly_active/peak_hour）+ 仪表盘 24h 柱图 | ✅ 新增 |
+| 时序场景聚类（摆放阶段） | HA 拿不到画面指纹，做不了摆放阶段识别；等价物是**活跃段聚类**（间隔 >25 分钟分段，sessions attributes + 轨道条 UI）；webhook payload 支持可选 `scene` 字段，上游带就透传展示 | ⚠️ 部分等价 |
+| Agent I/O（`xc-agent-bundle/1.0`） | `GET /api/xiaomi_camera/bundle?days=7`（HA 认证），schema 同名对齐 + `source: "homeassistant"`；summary/hourly/daily/top_zones/sessions/events/data_dictionary 全有 | ✅ 新增 |
+| 三档档位/并行扫描/快扫/片段抽取 | 属 PC 端视频分析引擎职责，HA 只收事件、无需这些 | ➖ 不适用 |
+| 控制台 UI（时间线 Tab 等） | HA 仪表盘五个视图（首页/今日分析/历史周报/PocketFleet/设置向导）+ 自定义卡片 | ✅ 替代 |
+
+- **今日分析视图**：自定义卡片（24h 柱图、当前小时标记、活跃段轨道、区域分布条、
+  近 7 天迷你柱）+ Jinja 自动小结（逐段列活动 + 主要区域 + 最长一次）+
+  日报/周报生成按钮与链接。
+- **离线测试**：`xiaomi_camera/tests` 25 项全过（WSL `python3 -m unittest discover -s tests -q`）。
+- **演示数据**：2026-11-14 凌晨用 webhook 推了 21 条合成事件用于验收（时间分布在
+  03:41–22:44，其中 07:00 后的时间是「未来」演示值）；想清空就删
+  `ha_config/xiaomi_camera_events/events_livingroom_2026-11-14.jsonl` 后重启 HA。
+
+## xiaomicamera-cpp 废弃状态（2026-11-14）
+
+- 功能覆盖见上表；`xiaomicamera-cpp/DEPRECATED.md` 已放置说明。
+- **未删除任何文件**：桌面 `xiaomicamera/`（旧 Python 全栈）与 `xiaomicamera-cpp/`
+  都还在，删不删、何时删由用户在资源管理器里自行操作（上次约定：回收站方式手动删）。
+- PC 端唯一还依赖 cpp 的场景：分析本地录像文件 / RTSP 长流（HA 不做视频解码）。
 
 ## APK v0.10.0（versionCode 12）
 

@@ -83,20 +83,38 @@ C++ 在每次事件闭合时直接把 `duration_sec / peak_motion / zone / label
 | `camera.*_实时画面` | 从 `/api/frame.jpeg` 拉缩放 JPEG；配了 RTSP 时支持流播放 |
 | `binary_sensor.*_运动检测` | 上报后 `on`，cooldown 秒后自动 `off` |
 | `sensor.*_今日事件` / `今日峰值` / `最近一次事件` / `已处理帧` | 统计与最近事件属性 |
+| `sensor.*_今日时间线`（v0.9.0） | state=今日事件数；attributes 带 `hourly_counts/hourly_active`（24h 分布）、`sessions`（活跃段）、`zones`（区域统计）、`longest`、`peak_hour` —— 仪表盘分析卡片的数据源 |
+| `sensor.*_近7天趋势`（v0.9.0） | state=7 天总事件数；attributes 带 `days[{date,count,active_sec,peak,busiest_hour}]` |
 
 - 每次有效上报触发 `xiaomi_camera_motion` 事件，带 `device/start/end/seconds/peak/region`，
   可直接联动 `hass-xiaomi-miot/blueprints/automation/camera-recording-notify*.yaml`。
-- 服务 `xiaomi_camera.generate_report` 生成深色 HTML 日报到
-  `www/xiaomi_camera_report.html`，浏览器访问 `/local/xiaomi_camera_report.html`。
+- 服务 `xiaomi_camera.generate_report`（v0.9.0 支持 `days` 参数）：days=1 生成深色日报到
+  `www/xiaomi_camera_report.html`；days≥2 生成近 N 天周报到 `www/xiaomi_camera_week.html`。
+  日报含 24h SVG 分布 / 活跃段 / 区域分布 / 事件明细，周报含 7 天柱图与每天的活跃段折叠表。
+
+## v0.9.0：持久化、活跃段与 Agent bundle
+
+- **落盘**：事件按天写到 HA 配置目录 `xiaomi_camera_events/events_<设备>_<日期>.jsonl`，
+  启动自动回读近 7 天——重启不再清零，跨天数据可直接出周报。
+- **活跃段**：按事件间隔（默认 >25 分钟，`SESSION_GAP_SEC` 可调）把一天聚成若干
+  「活跃段」。这是 xiaomicamera-cpp 时序聚类的 HA 等价物；HA 拿不到画面指纹，
+  摆放阶段识别仍属 PC 端引擎，webhook payload 支持可选 `scene` 字段（上游带了就透传）。
+- **Agent bundle**：`GET /api/xiaomi_camera/bundle?days=7`（需 HA 认证 token），
+  返回自包含 JSON，schema 与 xiaomicamera-cpp 的 `xc-agent-bundle/1.0` 对齐
+  （`summary/hourly/daily/top_zones/sessions/events/data_dictionary`，多一个
+  `source: "homeassistant"`），下游 AI 不用再依赖 cpp 产物。
 
 ## 目录
 
 ```
 custom_components/xiaomi_camera/
-├── __init__.py / config_flow.py / const.py     集成骨架与 webhook
-├── event_store.py                             纯 Python 事件存储与日报（可离线测试）
+├── __init__.py / config_flow.py / const.py     集成骨架、webhook 与 bundle HTTP 端点
+├── event_store.py                             纯 Python 事件存储/统计/日报周报（可离线测试）
 ├── camera.py / binary_sensor.py / sensor.py   HA 实体
 └── manifest.json / services.yaml / strings.json / translations/
+```
+
+离线单测（不依赖 HA 服务端）：`python -m unittest discover -s tests -q` → **25 项**。
 tests/                                          不依赖 HA 服务端的单元测试
 ```
 

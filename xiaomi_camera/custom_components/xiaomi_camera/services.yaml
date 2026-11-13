@@ -1,3 +1,16 @@
 generate_report:
-  name: 生成日报
-  description: 把今日运动事件汇总成 HTML 日报，写入 www/xiaomi_camera_report.html（可通过 /local/xiaomi_camera_report.html 访问）。
+  name: 生成报告
+  description: 把运动事件汇总成深色 HTML 报告并写入 www/。days=1 生成日报（/local/xiaomi_camera_report.html），days≥2 生成近 days 天周报（/local/xiaomi_camera_week.html）。
+  fields:
+    days:
+      name: 天数
+      description: 1 = 今日日报；2~30 = 生成近 N 天的周报。默认 1。
+      required: false
+      default: 1
+      example: 7
+      selector:
+        number:
+          min: 1
+          max: 30
+          step: 1
+          mode: box

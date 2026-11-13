@@ -2,18 +2,24 @@
 default_config:
 frontend:
   themes: !include_dir_merge_named themes
+  # 米家深色主题需在 HA 网页右上角 用户资料 → 主题 里手动选 MiHome Dark
+  # （2026.2 的 frontend schema 不支持 default_theme 键，写了会让 frontend 整链失败）
 
 logger:
   default: warning
   logs:
     custom_components.xiaomi_camera: info
+    custom_components.pocketfleet: info
 
 # 摄像头分析集成走 UI 配置（config_flow）；
 # 米家官方集成 xiaomi_home 与社区 xiaomi_miot 已装好，启动后在
 # 设置 → 设备与服务 → 添加集成 里登录小米账号即可。
 
-# 仪表盘 YAML 模式：ui-lovelace.yaml 由仓库维护，改完开发者工具重载即可
+# 仪表盘 YAML 模式：ui-lovelace.yaml 由仓库维护，改完开发者工具重载即可。
+# 自定义卡片资源必须在这里注册（www/xiaomi-day-card.js）。
+# 注意：lovelace 段下不能放 logs（非法项会让 lovelace→frontend 整链失败）。
 lovelace:
   mode: yaml
-  logs:
-    custom_components.pocketfleet: info
+  resources:
+    - url: /local/xiaomi-day-card.js?v=1.1
+      type: module

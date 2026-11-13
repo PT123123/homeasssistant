@@ -39,5 +39,8 @@ ha_config/**
 !ha_config/custom_components/
 !ha_config/custom_components/pocketfleet/
 !ha_config/custom_components/pocketfleet/**
+!ha_config/www/
+!ha_config/www/**
+# xiaomi_camera 集成部署副本与事件落盘数据不入库（源码在 xiaomi_camera/）
 
 ha_config/custom_components/pocketfleet/__pycache__/
