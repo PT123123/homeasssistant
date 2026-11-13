@@ -44,3 +44,7 @@ ha_config/**
 # xiaomi_camera 集成部署副本与事件落盘数据不入库（源码在 xiaomi_camera/）
 
 ha_config/custom_components/pocketfleet/__pycache__/
+
+# 生成的报表 HTML 是运行产物，不入库（服务 generate_report 随时可再生成）
+ha_config/www/xiaomi_camera_report.html
+ha_config/www/xiaomi_camera_week.html
